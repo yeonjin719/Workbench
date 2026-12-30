@@ -1,0 +1,777 @@
+use portable_pty::{CommandBuilder, MasterPty, PtySize};
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::Mutex,
+    thread,
+};
+use tauri::{Emitter, State};
+
+type Result<T> = std::result::Result<T, String>;
+fn err(e: impl ToString) -> String {
+    e.to_string()
+}
+fn home() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap())
+}
+fn root() -> PathBuf {
+    home().join("Documents/Workbench/CurrentTasks")
+}
+fn read(p: &Path) -> Result<String> {
+    let m = p.metadata().map_err(err)?;
+    if !m.is_file() || m.len() > 2_000_000 {
+        return Err("2MB 이하의 텍스트 파일만 지원합니다".into());
+    }
+    let s = fs::read_to_string(p).map_err(err)?;
+    if s.contains('\0') {
+        return Err("바이너리 파일입니다".into());
+    }
+    Ok(s)
+}
+fn scan(base: &Path) -> Result<Value> {
+    let mut tasks = vec![];
+    for e in fs::read_dir(base).map_err(err)?.flatten() {
+        let task = e.path();
+        if !task.join("TASK.md").is_file() || task.is_symlink() {
+            continue;
+        }
+        let mut folders = vec![];
+        let mut seen = HashSet::new();
+        let mut candidates = vec![];
+        for item in fs::read_dir(&task).map_err(err)?.flatten() {
+            let p = item.path();
+            if p.extension().is_some_and(|x| x == "code-workspace") {
+                if let Ok(workspace) = serde_json::from_str::<Value>(&read(&p).unwrap_or_default())
+                {
+                    for f in workspace["folders"].as_array().into_iter().flatten() {
+                        if let Some(path) = f["path"].as_str() {
+                            candidates.push((task.join(path), f["name"].clone()))
+                        }
+                    }
+                }
+            }
+            if p.is_dir() {
+                folders.push(p)
+            }
+        }
+        folders.sort();
+        candidates.extend(folders.into_iter().map(|p| (p, Value::Null)));
+        let mut repos = vec![];
+        for (p, name) in candidates {
+            let Ok(dir) = p.canonicalize() else { continue };
+            if !dir.starts_with(base.parent().unwrap())
+                || !dir.join(".git").exists()
+                || !seen.insert(dir.clone())
+            {
+                continue;
+            }
+            let installed = dir.join("node_modules").is_dir();
+            let version = [".nvmrc", ".node-version"]
+                .iter()
+                .find_map(|v| read(&dir.join(v)).ok());
+            repos.push(json!({"dir":dir,"name":name.as_str().unwrap_or_else(||dir.file_name().unwrap().to_str().unwrap_or("?")),"linked":!dir.starts_with(&task),"installed":installed,"version":version}));
+        }
+        let notes = read(&task.join("TASK.md")).unwrap_or_default();
+        tasks.push(json!({"dir":task,"title":notes.lines().next().unwrap_or("").trim_start_matches('#').trim(),"repos":repos}));
+    }
+    tasks.sort_by_key(|t| t["dir"].to_string());
+    Ok(json!(tasks))
+}
+fn file(dir: &Path, name: &str) -> Result<PathBuf> {
+    let p = dir.join(name);
+    if !p.is_symlink()
+        && p.canonicalize().is_ok_and(|real| real.starts_with(dir))
+        && !name.split('/').any(|x| x == ".." || x == ".git")
+        && !name.starts_with('/')
+    {
+        Ok(p)
+    } else {
+        Err(format!("열 수 없는 경로 · {name}"))
+    }
+}
+fn run(dir: &Path, bin: &str, args: &[&str]) -> Result<String> {
+    let mut cmd = Command::new(bin);
+    cmd.current_dir(dir)
+        .args(args)
+        .env(
+            "PATH",
+            format!(
+                "/opt/homebrew/bin:/usr/local/bin:{}",
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(err)?;
+    let mut stderr = child.stderr.take().unwrap();
+    let errors = thread::spawn(move || {
+        let mut buf = vec![];
+        let _ = stderr.read_to_end(&mut buf);
+        buf
+    });
+    let mut bytes = vec![];
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .take(4_000_001)
+        .read_to_end(&mut bytes)
+        .map_err(err)?;
+    if bytes.len() > 4_000_000 {
+        let _ = child.kill();
+    }
+    let status = child.wait().map_err(err)?;
+    let msg = String::from_utf8_lossy(&errors.join().unwrap_or_default()).into_owned();
+    if bytes.len() > 4_000_000 {
+        return Err("결과가 4MB를 초과합니다. 검색 범위를 줄이거나 터미널을 이용하세요.".into());
+    }
+    if !status.success() && !(bin.ends_with("/rg") && status.code() == Some(1)) {
+        return Err(format!("{}\n{}", msg, String::from_utf8_lossy(&bytes))
+            .trim()
+            .to_owned());
+    }
+    String::from_utf8(bytes).map_err(err)
+}
+fn git(d: &Path, args: &[&str]) -> Result<String> {
+    run(d, "/usr/bin/git", args)
+}
+fn branch(d: &Path) -> Result<String> {
+    Ok(git(d, &["branch", "--show-current"])?.trim().into())
+}
+fn rev(d: &Path, r: &str) -> Result<String> {
+    if r.starts_with('-') || r.is_empty() {
+        return Err("브랜치를 선택하세요".into());
+    }
+    Ok(
+        git(d, &["rev-parse", "--verify", &format!("{r}^{{commit}}")])?
+            .trim()
+            .into(),
+    )
+}
+fn comparison_base(d: &Path, target: &str) -> Result<String> {
+    let current = branch(d)?;
+    let resolve = |name: &str| {
+        [format!("origin/{name}"), name.to_owned()]
+            .into_iter()
+            .find(|r| rev(d, r).is_ok())
+    };
+    if !target.is_empty() {
+        return resolve(target).ok_or_else(|| {
+            format!("PR 대상 {target}을 찾을 수 없습니다. Fetch하거나 비교 기준을 선택하세요")
+        });
+    }
+    let log = git(
+        d,
+        &[
+            "reflog",
+            "show",
+            "--format=%gs",
+            &format!("refs/heads/{current}"),
+        ],
+    )
+    .unwrap_or_default();
+    if let Some(from) = log
+        .lines()
+        .last()
+        .and_then(|line| line.strip_prefix("branch: Created from "))
+    {
+        let name = from
+            .trim_start_matches("refs/heads/")
+            .trim_start_matches("refs/remotes/")
+            .trim_start_matches("origin/");
+        if name != current && name != "HEAD" {
+            if let Some(base) = resolve(name) {
+                return Ok(base);
+            }
+        }
+    }
+    if let Ok(default) = git(d, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]) {
+        if rev(d, default.trim()).is_ok() {
+            return Ok(default.trim().into());
+        }
+    }
+    ["main", "master", "develop"]
+        .into_iter()
+        .find_map(resolve)
+        .ok_or_else(|| "비교할 브랜치를 직접 선택하세요".into())
+}
+fn load_threads(d: &Path, id: &str, query: &str) -> Result<Vec<Value>> {
+    let data = run(
+        d,
+        "/opt/homebrew/bin/gh",
+        &[
+            "api",
+            "graphql",
+            "--hostname",
+            "github.com",
+            "--paginate",
+            "--slurp",
+            "-f",
+            &format!("id={id}"),
+            "-f",
+            &format!("query={query}"),
+        ],
+    )?;
+    let pages: Vec<Value> = serde_json::from_str(&data).map_err(err)?;
+    let mut result = Vec::new();
+    for page in pages {
+        result.extend_from_slice(
+            page["data"]["node"]["reviewThreads"]["nodes"]
+                .as_array()
+                .ok_or("댓글 조회 실패")?,
+        );
+    }
+    Ok(result)
+}
+fn op(d: &Path, a: &Value) -> Result<Value> {
+    let s = |k: &str| a[k].as_str().unwrap_or("");
+    let f = s("file");
+    let base = s("base");
+    let action = s("action");
+    let output = match action {
+        "previewDevelop" => return develop::apply(d, s("branch"), None, false),
+        "mergeDevelop" => {
+            return develop::apply(d, s("branch"), Some(s("plan")), s("push") == "yes")
+        }
+        "previewDevelopPush" => return develop::apply(d, "develop", None, true),
+        "pushDevelop" => return develop::apply(d, "develop", Some(s("plan")), true),
+        "finder" if d.is_dir() => run(
+            d,
+            "/usr/bin/open",
+            &["-R", d.to_str().ok_or("폴더 경로 확인 필요")?],
+        )?,
+        "link" if s("text").starts_with("https://") || s("text").starts_with("http://") => {
+            run(d, "/usr/bin/open", &[s("text")])?
+        }
+        "mine" => {
+            let filter = match s("filter") {
+                "open" => "is:open",
+                "merged" => "is:merged",
+                "closed" => "is:closed is:unmerged",
+                _ => return Err("PR 상태 확인 필요".into()),
+            };
+            let filter = format!("filter=is:pr author:@me {filter} sort:updated-desc");
+            let query = format!("query={}", include_str!("mine.graphql"));
+            let after = format!("after={}", s("after"));
+            let mut args = vec![
+                "api",
+                "graphql",
+                "--hostname",
+                "github.com",
+                "-f",
+                &filter,
+                "-f",
+                &query,
+            ];
+            if !s("after").is_empty() {
+                args.extend(["-f", &after]);
+            }
+            let value: Value =
+                serde_json::from_str(&run(d, "/opt/homebrew/bin/gh", &args)?).map_err(err)?;
+            let login = value["data"]["viewer"]["login"]
+                .as_str()
+                .ok_or("GitHub 계정 확인 필요")?;
+            let mut result = value["data"]["search"].clone();
+            result["nodes"]
+                .as_array_mut()
+                .ok_or("PR 조회 실패")?
+                .retain(|p| p["author"]["login"] == login);
+            return Ok(result);
+        }
+        "prDetail" => {
+            let data = run(
+                d,
+                "/opt/homebrew/bin/gh",
+                &[
+                    "api",
+                    "graphql",
+                    "--hostname",
+                    "github.com",
+                    "-f",
+                    &format!("id={}", s("id")),
+                    "-f",
+                    concat!(
+                        "query=query($id:ID!){ node(id:$id){ ...Detail } }\n",
+                        include_str!("detail.graphql")
+                    ),
+                ],
+            )?;
+            let value: Value = serde_json::from_str(&data).map_err(err)?;
+            if !value["data"]["node"]["id"].is_string() {
+                return Err("PR을 열 수 없습니다".into());
+            }
+            return Ok(value["data"]["node"].clone());
+        }
+        "copyPR" => {
+            let url = s("url");
+            if !url.starts_with("https://github.com/")
+                || !url.contains("/pull/")
+                || url.chars().any(char::is_whitespace)
+            {
+                return Err("PR 주소 확인 필요".into());
+            }
+            let mut child = Command::new("/usr/bin/pbcopy")
+                .stdin(Stdio::piped())
+                .spawn()
+                .map_err(err)?;
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(url.as_bytes())
+                .map_err(err)?;
+            if !child.wait().map_err(err)?.success() {
+                return Err("복사 실패".into());
+            }
+            String::new()
+        }
+        "reply" => {
+            let body = s("text").trim();
+            if body.is_empty() || body.chars().count() > 65536 || s("id").is_empty() {
+                return Err("답글 내용과 대상을 확인하세요.".into());
+            }
+            let payload = json!({"query":include_str!("reply.graphql"),"variables":{"thread":s("id"),"body":body}});
+            let mut child = Command::new("/opt/homebrew/bin/gh")
+                .current_dir(d)
+                .args(["api", "graphql", "--hostname", "github.com", "--input", "-"])
+                .env("GH_PROMPT_DISABLED", "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(err)?;
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(payload.to_string().as_bytes())
+                .map_err(err)?;
+            let out = child.wait_with_output().map_err(err)?;
+            if !out.status.success() {
+                return Err(String::from_utf8_lossy(&out.stderr).to_string());
+            }
+            let value: Value = serde_json::from_slice(&out.stdout).map_err(err)?;
+            let comment = &value["data"]["addPullRequestReviewThreadReply"]["comment"];
+            if !comment["url"].is_string() {
+                return Err("GitHub 답글 상태를 확인하세요.".into());
+            }
+            return Ok(comment.clone());
+        }
+        "threads" => {
+            return Ok(Value::Array(load_threads(
+                d,
+                s("id"),
+                include_str!("threads.graphql"),
+            )?))
+        }
+        "pr" | "prStatus" => {
+            let head = branch(d)?;
+            if head.is_empty() || head != s("branch") {
+                return Err("브랜치가 바뀌었습니다".into());
+            }
+            let origin = git(d, &["remote", "get-url", "origin"])?;
+            let name = origin.trim().trim_end_matches(".git");
+            let remote = [
+                "https://github.com/",
+                "git@github.com:",
+                "ssh://git@github.com/",
+            ]
+            .iter()
+            .find_map(|prefix| name.strip_prefix(prefix))
+            .ok_or("GitHub origin이 필요합니다")?;
+            let (owner, repo) = remote.split_once('/').ok_or("저장소 이름 확인 필요")?;
+            let data = run(
+                d,
+                "/opt/homebrew/bin/gh",
+                &[
+                    "api",
+                    "graphql",
+                    "--hostname",
+                    "github.com",
+                    "-f",
+                    &format!("owner={owner}"),
+                    "-f",
+                    &format!("name={repo}"),
+                    "-f",
+                    &format!("head={head}"),
+                    "-f",
+                    &format!(
+                        "query={}",
+                        if action == "prStatus" {
+                            concat!(include_str!("pr.graphql"),"fragment Detail on PullRequest { number state isDraft reviewDecision latestReviews(last:50){nodes{state}} }")
+                        } else {
+                            concat!(include_str!("pr.graphql"), include_str!("detail.graphql"))
+                        }
+                    ),
+                ],
+            )?;
+            let value: Value = serde_json::from_str(&data).map_err(err)?;
+            let prs = value["data"]["repository"]["pullRequests"]["nodes"]
+                .as_array()
+                .ok_or("PR 목록 확인 실패")?;
+            let mut pr = prs
+                .iter()
+                .find(|p| p["state"] == "OPEN")
+                .or_else(|| prs.first())
+                .cloned()
+                .unwrap_or(Value::Null);
+            if pr["state"] == "OPEN" {
+                let states = pr["threadStates"].take();
+                let nodes = if states["pageInfo"]["hasNextPage"] == true {
+                    load_threads(
+                        d,
+                        pr["id"].as_str().ok_or("PR ID 확인 실패")?,
+                        include_str!("thread-states.graphql"),
+                    )?
+                } else {
+                    states["nodes"].as_array().cloned().unwrap_or_default()
+                };
+                pr["unresolvedCount"] =
+                    json!(nodes.iter().filter(|t| t["isResolved"] == false).count());
+            }
+            return Ok(json!({"pr":pr,"head":rev(d,"HEAD")?}));
+        }
+        "unpushed" => git(d, &["log", "--format=%H", "@{upstream}..HEAD"])?,
+        "read" => read(&file(d, f)?)?,
+        "save" => {
+            let p = file(d, f)?;
+            if read(&p)? != s("before") {
+                return Err(
+                    "외부 변경 감지. 저장을 중단했습니다. 수정 내용을 복사한 후 다시 여세요."
+                        .into(),
+                );
+            }
+            let tmp = p.with_file_name(format!(".workbench-{}-tmp", std::process::id()));
+            let mut out = fs::File::create_new(&tmp).map_err(err)?;
+            let result = (|| {
+                out.set_permissions(p.metadata()?.permissions())?;
+                out.write_all(s("text").as_bytes())?;
+                out.sync_all()?;
+                std::io::Result::Ok(())
+            })();
+            if let Err(e) = result {
+                let _ = fs::remove_file(tmp);
+                return Err(err(e));
+            }
+            if read(&p)? != s("before") {
+                let _ = fs::remove_file(tmp);
+                return Err("저장 중 외부 변경 감지".into());
+            }
+            fs::rename(&tmp, p).map_err(err)?;
+            String::new()
+        }
+        "status" => git(
+            d,
+            &["status", "-bz", "--porcelain=v1", "--no-renames", "-uall"],
+        )?,
+        "files" => run(
+            d,
+            "/opt/homebrew/bin/rg",
+            &[
+                "--files",
+                "--hidden",
+                "-0",
+                "-g",
+                "!.git",
+                "-g",
+                "!node_modules",
+                "-g",
+                "!.next",
+                "-g",
+                "!dist",
+                "-g",
+                "!.astro",
+            ],
+        )?,
+        "search" => run(
+            d,
+            "/opt/homebrew/bin/rg",
+            &[
+                "--no-heading",
+                "-n",
+                "-F",
+                "--max-columns",
+                "300",
+                "-g",
+                "!node_modules",
+                "--",
+                s("query"),
+                ".",
+            ],
+        )?,
+        "log" => git(d, &["log", "-100", "--format=%H%x09%cs%x09%an%x09%s"])?,
+        "branches" => git(
+            d,
+            &[
+                "for-each-ref",
+                "--format=%(refname:short)",
+                "refs/heads",
+                "refs/remotes",
+            ],
+        )?,
+        "commitFiles" => {
+            let data = git(
+                d,
+                &[
+                    "show",
+                    "--format=",
+                    "--diff-merges=first-parent",
+                    "--no-renames",
+                    "--raw",
+                    "--numstat",
+                    "-z",
+                    "--no-abbrev",
+                    "--no-ext-diff",
+                    &rev(d, base)?,
+                ],
+            )?;
+            // With renames disabled Git emits a raw header and path per file, then a numstat record per file.
+            let fields: Vec<_> = data.split_terminator('\0').collect();
+            let mut files = Vec::new();
+            if fields.len() % 3 != 0 {
+                return Err("커밋 파일 목록 형식을 확인하세요".into());
+            }
+            let (raw, stats) = fields.split_at(fields.len() / 3 * 2);
+            for (entry, stat) in raw.chunks_exact(2).zip(stats) {
+                let header: Vec<_> = entry[0].split_whitespace().collect();
+                let nums: Vec<_> = stat.splitn(3, '\t').collect();
+                if header.len() != 5 || nums.len() != 3 || nums[2] != entry[1] {
+                    return Err("Git 변경 경로를 대조할 수 없습니다".into());
+                }
+                files.push(json!({"file":entry[1],"old":header[2],"new":header[3],"code":header[4],"add":nums[0],"del":nums[1]}));
+            }
+            return Ok(json!(files));
+        }
+        "content"
+            if matches!(base.len(), 40 | 64) && base.bytes().all(|b| b.is_ascii_hexdigit()) =>
+        {
+            if base.bytes().all(|b| b == b'0') {
+                String::new()
+            } else {
+                git(d, &["cat-file", "blob", base])?
+            }
+        }
+        "range" => {
+            let base = if base == "@branch" {
+                comparison_base(d, s("prBase"))?
+            } else {
+                base.to_owned()
+            };
+            let end = rev(d, "HEAD")?;
+            let start = git(d, &["merge-base", &end, &rev(d, &base)?])?;
+            let files = git(
+                d,
+                &[
+                    "diff",
+                    "--name-status",
+                    "-z",
+                    "--no-renames",
+                    start.trim(),
+                    &end,
+                    "--",
+                ],
+            )?;
+            return Ok(json!({"base":base,"start":start.trim(),"end":end,"files":files}));
+        }
+        "blob" => {
+            let id = if base.is_empty() {
+                String::new()
+            } else {
+                rev(d, base)?
+            };
+            git(d, &["show", &format!("{id}:{f}")])?
+        }
+        "add" | "unstage" | "commit" | "pull" | "push" | "fetch" => {
+            let b = branch(d)?;
+            if b.is_empty() || s("branch") != b {
+                return Err("현재 브랜치를 다시 확인하세요".into());
+            }
+            match action {
+                "add" => git(d, &["add", "--", f])?,
+                "unstage" => git(d, &["restore", "--staged", "--", f])?,
+                "commit" | "push" if ["develop", "main", "master"].contains(&b.as_str()) => {
+                    return Err(format!("{b} 보호 브랜치입니다. 작업 브랜치를 확인하세요."))
+                }
+                "commit" => git(d, &["commit", "-m", s("text")])?,
+                "pull" => git(d, &["pull", "--ff-only"])?,
+                "push" => git(
+                    d,
+                    &["push", "origin", &format!("refs/heads/{b}:refs/heads/{b}")],
+                )?,
+                _ => git(d, &["fetch", "origin"])?,
+            }
+        }
+        _ => return Err("지원하지 않는 작업".into()),
+    };
+    Ok(json!(output))
+}
+#[derive(Default)]
+struct Workspace(Mutex<HashSet<PathBuf>>);
+#[tauri::command]
+async fn request(a: Value, workspace: State<'_, Workspace>) -> Result<Value> {
+    if matches!(
+        a["action"].as_str(),
+        Some("mine" | "prDetail" | "reply" | "threads" | "link" | "copyPR")
+    ) {
+        return tauri::async_runtime::spawn_blocking(move || op(&home(), &a))
+            .await
+            .map_err(err)?;
+    }
+    if a["action"] == "scan" {
+        let tasks = tauri::async_runtime::spawn_blocking(|| scan(&root()))
+            .await
+            .map_err(err)??;
+        let mut allowed = HashSet::new();
+        for t in tasks.as_array().unwrap() {
+            for r in t["repos"].as_array().unwrap() {
+                allowed.insert(PathBuf::from(r["dir"].as_str().unwrap()));
+            }
+        }
+        *workspace.0.lock().unwrap() = allowed;
+        return Ok(tasks);
+    }
+    let dir = PathBuf::from(a["dir"].as_str().unwrap_or(""));
+    let is_task = dir.parent() == Some(root().as_path())
+        && ((a["action"] == "finder" && dir.join("TASK.md").is_file())
+            || (a["file"] == "TASK.md" && matches!(a["action"].as_str(), Some("read" | "save"))));
+    if (!is_task && !workspace.0.lock().unwrap().contains(&dir))
+        || dir.canonicalize().ok().as_ref() != Some(&dir)
+    {
+        return Err("업무 폴더를 다시 확인하세요".into());
+    }
+    if matches!(
+        a["action"].as_str(),
+        Some("previewRemove" | "removeWorktree")
+    ) {
+        return tauri::async_runtime::spawn_blocking(move || {
+            let expected = if a["action"] == "removeWorktree" {
+                Some(a["plan"].as_str().ok_or("확인 필요")?)
+            } else {
+                None
+            };
+            remove::worktree(&root(), &dir, expected)
+        })
+        .await
+        .map_err(err)?;
+    }
+    tauri::async_runtime::spawn_blocking(move || op(&dir, &a))
+        .await
+        .map_err(err)?
+}
+mod develop;
+mod remove;
+mod shell;
+fn main() {
+    tauri::Builder::default()
+        .manage(Workspace::default())
+        .manage(shell::Sessions::default())
+        .invoke_handler(tauri::generate_handler![
+            request,
+            shell::start,
+            shell::input,
+            shell::resize,
+            shell::processes
+        ])
+        .run(tauri::generate_context!())
+        .expect("Workbench");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn task_git_and_safe_writes() {
+        let base = std::env::temp_dir().join(format!("wb-test-{}", std::process::id()));
+        fs::create_dir(&base).unwrap();
+        let t = base.join("sample");
+        let repo = t.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let repo = repo.canonicalize().unwrap();
+        let d = &repo;
+        fs::write(t.join("TASK.md"), "# 테스트").unwrap();
+        fs::write(
+            t.join("sample.code-workspace"),
+            r#"{"folders":[{"name":"Astro","path":"repo"}]}"#,
+        )
+        .unwrap();
+        git(d, &["init", "-b", "feature"]).unwrap();
+        for (k, v) in [
+            ("user.name", "Workbench Test"),
+            ("user.email", "local@example.invalid"),
+            ("commit.gpgsign", "false"),
+            ("core.hooksPath", "/dev/null"),
+        ] {
+            git(d, &["config", k, v]).unwrap();
+        }
+        let tasks = scan(&base.canonicalize().unwrap()).unwrap();
+        assert_eq!(tasks[0]["repos"][0]["name"], "Astro");
+        assert_eq!(tasks[0]["repos"].as_array().unwrap().len(), 1);
+        let f = "file name.ts";
+        fs::write(d.join(f), "one").unwrap();
+        let act = |action: &str| {
+            op(
+                d,
+                &json!({"action":action,"branch":"feature","file":f,"text":"initial"}),
+            )
+        };
+        act("add").unwrap();
+        act("commit").unwrap();
+        git(d, &["branch", "review-base"]).unwrap();
+        let files = || op(d, &json!({"action":"commitFiles","base":"HEAD"})).unwrap();
+        let content = |base: &Value| op(d, &json!({"action":"content","base":base})).unwrap();
+        let root = files();
+        assert_eq!(root[0]["file"], f);
+        assert_eq!(content(&root[0]["old"]), "");
+        assert_eq!(content(&root[0]["new"]), "one");
+        let save = json!({"action":"save","before":"one","file":f,"text":"two"});
+        op(d, &save).unwrap();
+        act("add").unwrap();
+        fs::write(d.join(f), "three").unwrap();
+        assert!(op(d, &save).is_err());
+        assert_eq!(read(&d.join(f)).unwrap(), "three");
+        assert_eq!(act("blob").unwrap(), "two");
+        assert!(act("status")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .contains("MM file name.ts"));
+        act("unstage").unwrap();
+        assert_eq!(act("blob").unwrap(), "one");
+        assert!(file(d, "../TASK.md").is_err());
+        fs::write(d.join("image.bin"), [0, 1, 2]).unwrap();
+        git(d, &["add", "-A"]).unwrap();
+        act("commit").unwrap();
+        let range = op(
+            d,
+            &json!({"action":"range","base":"@branch","prBase":"review-base"}),
+        )
+        .unwrap();
+        assert_eq!(range["files"], "M\0file name.ts\0A\0image.bin\0");
+        assert_eq!(range["end"], rev(d, "HEAD").unwrap());
+        git(d, &["branch", "child", "review-base"]).unwrap();
+        git(d, &["switch", "child"]).unwrap();
+        assert_eq!(comparison_base(d, "").unwrap(), "review-base");
+        assert_eq!(comparison_base(d, "feature").unwrap(), "feature");
+        git(d, &["switch", "feature"]).unwrap();
+        let modified = files();
+        assert_eq!(modified[0]["del"], "1");
+        assert_eq!(modified[1]["add"], "-");
+        assert_eq!(content(&modified[0]["old"]), "one");
+        assert_eq!(content(&modified[0]["new"]), "three");
+        git(d, &["switch", "-c", "develop"]).unwrap();
+        assert!(act("add").is_err());
+        assert!(op(d, &json!({"action":"push","branch":"develop"}))
+            .unwrap_err()
+            .contains("보호"));
+        fs::remove_dir_all(base).unwrap();
+    }
+}

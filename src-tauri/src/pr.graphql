@@ -1,0 +1,14 @@
+query($owner:String!, $name:String!, $head:String!) {
+  repository(owner:$owner, name:$name) {
+    pullRequests(headRefName:$head, first:5, orderBy:{field:UPDATED_AT,direction:DESC}) {
+      nodes {
+        id
+        threadStates: reviewThreads(first:100) {
+          nodes { isResolved }
+          pageInfo { hasNextPage }
+        }
+        ...Detail
+      }
+    }
+  }
+}

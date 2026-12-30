@@ -1,0 +1,1509 @@
+import "./style.css";
+import { fileIcon, folderIcon } from "./material";
+import { picker } from "./picker";
+import {
+  $,
+  api,
+  ask,
+  basename,
+  bind,
+  btn,
+  copy,
+  esc,
+  icon,
+  input,
+  toast,
+  type Repo,
+  type Task,
+} from "./ui";
+import { inUse, initShell, install, start, switchShell } from "./terminal";
+import { basicSetup } from "codemirror";
+import { EditorView } from "@codemirror/view";
+import { EditorState } from "@codemirror/state";
+import { oneDark } from "@codemirror/theme-one-dark";
+import { language } from "./colors";
+import { tree } from "./tree";
+import {
+  sidebarPRs,
+  clearStatuses,
+  pullBase,
+  selectPR,
+  refreshPR,
+  render,
+} from "./pr";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { MergeView, unifiedMergeView } from "@codemirror/merge";
+import DOMPurify from "dompurify";
+import { marked } from "marked";
+const work = $("#work"),
+  tasks = $("#tasks"),
+  nav = $("#nav");
+const modes = ["overview", "changes", "files", "history", "pr"] as const;
+type Mode = (typeof modes)[number];
+type Change = {
+  r: Repo;
+  file: string;
+  code: string;
+  kind: string;
+  end?: string;
+};
+type Status = {
+  branch: string;
+  sync: string;
+  changes: Change[];
+  error?: string;
+};
+const states = new Map<string, Status>();
+let all: Task[] = [],
+  task: Task,
+  r: Repo,
+  mode: Mode = "overview",
+  generation = 0;
+let view: EditorView | MergeView | undefined;
+const empty = { branch: "", sync: "", changes: [] };
+const state = (repo: Repo): Status => states.get(repo.dir) || empty;
+const changes = () => task.repos.flatMap((x) => state(x).changes);
+let allWorktrees = false;
+const short = (t: Task) =>
+  localStorage["taskName:" + t.dir] ||
+  t.title
+    .replace(/-20\d{6}-[\da-f]{6}$/, "")
+    .replace(
+      /^([a-zA-Z]+\d*)-(\d+)-/,
+      (_, key, id) => key.toUpperCase() + "-" + id + " · ",
+    );
+function side() {
+  const q = input("#filter").value.toLowerCase();
+  tasks.innerHTML = all
+    .map((t, i) => {
+      if (
+        !(short(t) + t.title + t.dir + t.repos.map((x) => x.name).join(""))
+          .toLowerCase()
+          .includes(q)
+      )
+        return "";
+      return (
+        btn(
+          "t" + i,
+          short(t),
+          task === t ? "FolderOpen" : "Folder",
+          "task " + (task === t ? "mint" : ""),
+          t.dir,
+        ) +
+        (task === t
+          ? t.repos
+              .map((x, j) =>
+                btn(
+                  "r" + j,
+                  x.name +
+                    (state(x).changes.length
+                      ? " · " + state(x).changes.length
+                      : ""),
+                  x.linked ? "ArrowUpRight" : "GitBranch",
+                  "repo " + (x === r ? "active" : ""),
+                  x.dir,
+                ),
+              )
+              .join("")
+          : "")
+      );
+    })
+    .join("");
+  sidebarPRs(
+    (task?.repos || []).map((repo, i) => ({
+      row: tasks.querySelector<HTMLElement>('[data-id="r' + i + '"]')!,
+      dir: repo.dir,
+      branch: state(repo).branch,
+      active: repo === r,
+    })),
+  );
+  $("#count").innerText = all.length + "개 업무";
+}
+input("#filter").oninput = side;
+$("#refresh").innerHTML = icon("RefreshCw");
+function chrome() {
+  side();
+  const s = state(r);
+  $("#top").innerHTML =
+    '<b class="ellipsis">' +
+    esc(r.name) +
+    "</b>" +
+    icon("GitBranch") +
+    '<code class="ellipsis" title="' +
+    esc(s.branch) +
+    '">' +
+    esc(s.branch || "…") +
+    '</code><span class="warn">' +
+    esc(s.sync) +
+    '</span><span class="grow"></span>' +
+    '<span id="prbadge"></span>' +
+    btn("path", "", "Copy", "", "워크트리 경로 복사") +
+    btn("terminal", "터미널", "Terminal");
+  nav.innerHTML =
+    btn(
+      "overview",
+      "업무",
+      "PanelsTopLeft",
+      mode === "overview" ? "active" : "",
+    ) +
+    btn(
+      "changes",
+      ("변경 " + ((allWorktrees ? changes() : s.changes).length || "")).trim(),
+      "GitCompare",
+      mode === "changes" ? "active" : "",
+    ) +
+    btn("files", "파일", "Files", mode === "files" ? "active" : "") +
+    btn("history", "커밋 이력", "History", mode === "history" ? "active" : "") +
+    btn("pr", "PR 리뷰", "MessageSquare", mode === "pr" ? "active" : "") +
+    '<span class="grow"></span>' +
+    (s.branch === "develop" ? "" : btn("develop", "develop 병합", "GitMerge")) +
+    btn(
+      "developPush",
+      "develop 푸시",
+      "ArrowUpRight",
+      "",
+      "로컬 develop의 미푸시 커밋 확인",
+    ) +
+    ["fetch", "pull", "push", "commit"]
+      .map((id) =>
+        btn(
+          id,
+          id === "commit" ? "커밋" : id[0].toUpperCase() + id.slice(1),
+          undefined,
+          id === "commit" ? "primary" : "",
+        ),
+      )
+      .join("");
+  selectPR(r, s.branch);
+  $("#status").innerHTML =
+    '<span class="ellipsis">' +
+    esc(r.dir.replace(/^.*CurrentTasks\//, "")) +
+    '</span><span class="grow"></span>' +
+    esc(r.version ? "Node " + r.version.trim() : "기본 Node") +
+    "　" +
+    (r.installed ? "node_modules ✓" : "미설치");
+}
+const statusRequests = new Map<string, symbol>();
+async function status(repo: Repo) {
+  const request = Symbol();
+  statusRequests.set(repo.dir, request);
+  try {
+    const [head, ...files] = (await api(repo.dir, "status")).split("\0");
+    const branch = head
+      .slice(3)
+      .split(/\.\.\.| \[/)[0]
+      .replace(/^No commits yet on /, "");
+    const sync =
+      head
+        .match(/\[(.*)\]/)?.[1]
+        .replace("behind ", "↓")
+        .replace("ahead ", "↑") || "";
+    const items: Change[] = [];
+    for (const f of files.filter(Boolean)) {
+      if (f[0] !== " " && f[0] !== "?")
+        items.push({ r: repo, kind: "staged", code: f[0], file: f.slice(3) });
+      if (f[1] !== " ")
+        items.push({ r: repo, kind: "work", code: f[1], file: f.slice(3) });
+    }
+    if (statusRequests.get(repo.dir) === request)
+      states.set(repo.dir, { branch, sync, changes: items });
+  } catch (e) {
+    if (statusRequests.get(repo.dir) === request)
+      states.set(repo.dir, { ...empty, error: String(e) });
+  }
+}
+const menu = document.createElement("div");
+menu.id = "folderMenu";
+menu.hidden = true;
+document.body.append(menu);
+document.addEventListener(
+  "pointerdown",
+  (e) => {
+    if (!menu.contains(e.target as Node)) menu.hidden = true;
+  },
+  true,
+);
+menu.addEventListener("focusout", (e) => {
+  if (e.relatedTarget instanceof Node && !menu.contains(e.relatedTarget))
+    menu.hidden = true;
+});
+menu.onkeydown = (e) => {
+  if (e.key === "Escape") menu.hidden = true;
+};
+tasks.oncontextmenu = (e) => {
+  const row = (e.target as HTMLElement).closest<HTMLButtonElement>(
+    ".task,.repo",
+  );
+  if (!row) return;
+  e.preventDefault();
+  const index = Number(row.dataset.id!.slice(1));
+  const folder = row.classList.contains("task") ? all[index] : undefined;
+  const repo = folder ? undefined : task.repos[index];
+  const dir = folder?.dir ?? repo?.dir;
+  if (!dir) return;
+  menu.innerHTML =
+    btn("finder", "Finder에서 보기", "FolderOpen") +
+    (folder ? btn("rename", "표시 이름 변경…", "FileText") : "") +
+    (repo && !repo.linked
+      ? '<button id="removeWorktree" data-id="remove">워크트리 삭제…</button>'
+      : "");
+  menu.hidden = false;
+  menu.style.left =
+    Math.max(0, Math.min(e.clientX, window.innerWidth - menu.offsetWidth - 8)) +
+    "px";
+  menu.style.top =
+    Math.max(
+      0,
+      Math.min(e.clientY, window.innerHeight - menu.offsetHeight - 8),
+    ) + "px";
+  menu.querySelector("button")!.focus();
+  bind(menu, async (id) => {
+    menu.hidden = true;
+    if (id === "finder") return api(dir, "finder");
+    if (id === "rename" && folder) {
+      const name = await ask(
+        "업무 표시 이름 변경",
+        "실제 폴더 경로는 유지됩니다. 비워 두면 원래 이름으로 돌아갑니다.",
+        short(folder),
+        "저장",
+      );
+      if (name === null) return;
+      const key = "taskName:" + dir;
+      if (name) localStorage[key] = name.replace(/\s+/g, " ");
+      else localStorage.removeItem(key);
+      side();
+      if (
+        folder.dir === task?.dir &&
+        mode === "overview" &&
+        work.querySelector("h1")
+      )
+        work.querySelector("h1")!.textContent = short(task);
+      return;
+    }
+    if (id !== "remove" || !repo || repo.linked) return;
+    if (dirty() || inUse(repo.dir))
+      return toast(
+        "편집 내용을 저장하고 이 워크트리의 터미널과 대기 작업을 종료하세요.",
+      );
+    toast("워크트리와 원격 커밋 확인 중…");
+    const plan = await api<{ branch: string; head: string; ignored: string[] }>(
+      repo.dir,
+      "previewRemove",
+    );
+    $("#toast").hidden = true;
+    const description = [
+      repo.name,
+      repo.dir,
+      plan.branch + " · " + plan.head.slice(0, 8),
+      "",
+      "워크트리 폴더가 휴지통을 거치지 않고 삭제됩니다. 브랜치와 TASK.md는 유지됩니다.",
+      plan.ignored.length
+        ? "함께 삭제될 항목 · " + plan.ignored.join(", ")
+        : "",
+    ].join("\n");
+    if (
+      (await ask(
+        "워크트리를 삭제할까요?",
+        description,
+        undefined,
+        "워크트리 삭제",
+      )) === null
+    )
+      return;
+    if (dirty() || inUse(repo.dir)) return toast("사용 중인 워크트리입니다.");
+    await api(repo.dir, "removeWorktree", { plan: JSON.stringify(plan) });
+    snapshots.delete(repo.dir);
+    statusRequests.delete(repo.dir);
+    states.delete(repo.dir);
+    await scan(true);
+    toast(repo.name + " 워크트리 삭제 완료");
+  });
+};
+
+let scanning = false;
+async function scan(force = false) {
+  if (scanning) return;
+  scanning = true;
+  try {
+    const found = await api<Task[]>("", "scan");
+    if (!force && JSON.stringify(found) === JSON.stringify(all)) return;
+    if (dirty()) return;
+    if (!found.some((t) => t.repos.length)) {
+      ++generation;
+      release();
+      all = found;
+      side();
+      switchShell();
+      $("#top").innerHTML = nav.innerHTML = $("#status").innerHTML = "";
+      if (task) task.repos = [];
+      work.textContent =
+        "CurrentTasks에서 TASK.md와 Git 폴더를 찾을 수 없습니다.";
+      return;
+    }
+    all = found;
+    const t =
+      all.find(
+        (x) => x.dir === (task?.dir || localStorage.task) && x.repos.length,
+      ) || all.find((x) => x.repos.length)!;
+    const repo =
+      t.repos.find(
+        (x) =>
+          x.dir ===
+          (task?.dir === t.dir ? r?.dir : localStorage["last" + t.dir]),
+      ) || t.repos[0];
+    const target = task ? mode : localStorage.mode;
+    await go(t, repo, modes.includes(target) ? target : "overview");
+  } finally {
+    scanning = false;
+  }
+}
+$("#refresh").onclick = () => {
+  if (dirty()) return toast("수정한 파일을 먼저 저장하세요");
+  clearStatuses();
+  return Promise.all([scan(true), refreshPR()]);
+};
+bind(tasks, (id) => {
+  if (id[0] === "t") {
+    const t = all[+id.slice(1)];
+    go(
+      t,
+      t.repos.find(
+        (x) =>
+          x.dir ===
+          (task?.dir === t.dir ? r?.dir : localStorage["last" + t.dir]),
+      ) || t.repos[0],
+      "changes",
+    );
+  } else go(task, task.repos[+id.slice(1)], "changes");
+});
+function focusRepo(repo: Repo) {
+  if (r?.dir !== repo.dir) switchShell(repo);
+  r = repo;
+  localStorage["last" + task.dir] = r.dir;
+  chrome();
+}
+async function go(t: Task, repo: Repo, m: Mode) {
+  if (!repo) return toast("연결된 Git 폴더가 없습니다");
+  if (
+    dirty() &&
+    (await ask("저장하지 않은 수정 사항을 버릴까요?", opened!.file)) === null
+  )
+    return;
+  if (t.dir !== task?.dir || repo.dir !== r?.dir || m !== "changes")
+    allWorktrees = false;
+  const token = ++generation;
+  release();
+  visibleChange = undefined;
+  task = t;
+  mode = m;
+  localStorage.task = t.dir;
+  localStorage.mode = m;
+  focusRepo(repo);
+  work.innerHTML = '<div class="pad muted">불러오는 중…</div>';
+  work.onclick = null;
+  await Promise.all(t.repos.map(status));
+  if (token !== generation) return;
+  chrome();
+  if (m === "overview") await overview(token);
+  if (m === "files") await files(token);
+  if (m === "changes") await review(token);
+  if (m === "history") await historyView(token);
+  if (m === "pr") {
+    work.innerHTML = '<div id="prview"></div>';
+    render();
+  }
+}
+bind($("#top"), (id) => (id === "path" ? copy(r.dir) : start(r)));
+bind(nav, (id) =>
+  modes.includes(id as Mode) ? go(task, r, id as Mode) : gitAction(id, r),
+);
+function fileSummary(data: string) {
+  const paths = data.split("\0").filter(Boolean);
+  const rows = paths.map((row) => {
+    const [add, del, ...parts] = row.split("\t");
+    const file = parts.join("\t");
+    return `<li>${fileIcon(file)}<span class="grow">${esc(file)}</span>${add === "-" ? "BIN" : counts(+add, +del)}</li>`;
+  });
+  return `<details><summary>변경 파일 ${paths.length}개</summary><ul>${rows.join("")}</ul></details>`;
+}
+function commitSummary(label: string, commits: string[]) {
+  return `<details open><summary>${label} ${commits.length}개</summary><ul>${commits.map((c) => `<li><code>${esc(c.split(" ")[0])}</code>${esc(c.slice(c.indexOf(" ") + 1))}</li>`).join("")}</ul></details>`;
+}
+async function developDialog(repo: Repo, branch: string, onlyPush: boolean) {
+  toast("원격 develop과 변경 내용 확인 중…");
+  const { details, ...plan } = await api<{
+    source: string;
+    upstream: string;
+    local: string | null;
+    target: string;
+    branch: string;
+    details: {
+      incoming: string[];
+      existing: string[];
+      mergeCommit: boolean;
+      changes: string;
+      outgoing: string;
+    };
+  }>(repo.dir, onlyPush ? "previewDevelopPush" : "previewDevelop", { branch });
+  if (repo !== r || dirty()) return;
+  $("#toast").hidden = true;
+  const { incoming, existing, mergeCommit, changes, outgoing } = details;
+  const total = incoming.length + existing.length + Number(mergeCommit);
+  if (!onlyPush && !incoming.length) {
+    if (existing.length) return developDialog(repo, branch, true);
+    return toast("이미 origin/develop에 반영된 브랜치입니다.");
+  }
+  const detail = document.createElement("section");
+  detail.className = "mergePreview";
+  const sha = (hash: string) => `<code>${esc(hash.slice(0, 8))}</code>`;
+  const folder =
+    plan.target === repo.dir
+      ? "현재 폴더를 develop으로 전환"
+      : "기존 develop 워크트리 사용";
+  const sync =
+    plan.local === plan.upstream
+      ? "현재 원격과 동일 · 병합 직전 최신화"
+      : "병합 직전 최신화";
+  const destination = onlyPush ? "origin/develop" : "develop";
+  const from = onlyPush ? "로컬 develop" : "origin/" + branch;
+  const head = onlyPush ? plan.local! : plan.source;
+  const local = plan.local ? sha(plan.local) : "새로 생성";
+  detail.innerHTML = `<dl>
+    <dt>${icon(onlyPush ? "ArrowUpRight" : "GitBranch")} 원본</dt><dd>${esc(from)}</dd><dd>${sha(head)}</dd>
+    <dt>${icon("GitMerge")} 대상</dt><dd><strong>${destination}</strong></dd><dd>${onlyPush ? sha(plan.upstream) : local}</dd>
+  </dl>
+  ${
+    onlyPush
+      ? ""
+      : `<p class="mergeHint">origin/develop ${sha(plan.upstream)} · ${sync}</p>
+  <p class="mergeHint">${folder} · <code>${esc(plan.target)}</code></p>
+  ${commitSummary("병합할 커밋", incoming)}${fileSummary(changes)}`
+  }
+  ${existing.length ? commitSummary(onlyPush ? "푸시할 커밋" : "기존 develop 미푸시 커밋", existing) : ""}
+  ${onlyPush ? "" : `<label class="pushChoice"><input type="checkbox" id="includePush">병합 후 origin/develop에 푸시</label>`}
+  <section class="pushSummary" ${onlyPush ? "" : "hidden"}>
+  <p>origin/develop으로 <strong>커밋 ${total}개</strong>를 푸시합니다.</p>
+  ${mergeCommit ? "<small>새 병합 커밋 1개가 포함됩니다.</small>" : ""}
+  ${existing.length && !onlyPush ? `<p class="warn">기존 미푸시 커밋 ${existing.length}개도 함께 올라갑니다.</p>` : ""}
+  ${onlyPush || existing.length ? fileSummary(outgoing) : "<small>푸시할 파일은 위 병합 변경과 같습니다.</small>"}
+  </section>`;
+  const push = detail.querySelector<HTMLInputElement>("#includePush");
+  const mergeLabel = "로컬에만 병합";
+  if (push)
+    push.onchange = () => {
+      detail.querySelector<HTMLElement>(".pushSummary")!.hidden = !push.checked;
+      $("#ask button.primary").textContent = push.checked
+        ? "병합 후 푸시"
+        : mergeLabel;
+      if (push.checked) push.scrollIntoView({ block: "center" });
+    };
+  const title = onlyPush ? "develop 푸시" : "develop 병합";
+  if (
+    (await ask(
+      title + " · " + repo.name,
+      detail,
+      undefined,
+      onlyPush ? "origin/develop에 푸시" : mergeLabel,
+    )) === null ||
+    dirty() ||
+    r !== repo
+  )
+    return;
+  toast(push?.checked ? "develop 병합 후 푸시 중…" : title + " 진행 중…");
+  try {
+    toast(
+      await api(repo.dir, onlyPush ? "pushDevelop" : "mergeDevelop", {
+        branch,
+        plan: JSON.stringify(plan),
+        push: push?.checked ? "yes" : "no",
+      }),
+    );
+  } finally {
+    if (!dirty() && task.repos.includes(repo)) await go(task, r, mode);
+  }
+}
+async function gitAction(action: string, repo: Repo, file = "") {
+  if (dirty()) return toast("먼저 파일을 저장하세요");
+  const { branch, changes } = state(repo);
+  if (action === "develop" || action === "developPush") {
+    const button = nav.querySelector<HTMLButtonElement>(
+      `[data-id="${action}"]`,
+    )!;
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      await developDialog(repo, branch, action === "developPush");
+    } finally {
+      button.disabled = false;
+    }
+    return;
+  }
+  let text = "";
+  if (action === "commit") {
+    const staged = changes.filter((c) => c.kind === "staged");
+    if (!staged.length)
+      return toast(repo.name + " · 스테이징한 파일이 없습니다");
+    text =
+      (await ask(
+        "커밋 · " + branch,
+        repo.dir + "\n\n" + staged.map((c) => c.file).join("\n"),
+        "",
+      )) || "";
+    if (!text) return;
+  } else if (
+    action === "pull" ||
+    action === "push" ||
+    (action === "add" && /(^|\/)\.env|\.pem$|\.key$/.test(file))
+  ) {
+    if (
+      (await ask(
+        action + " · " + repo.name,
+        branch +
+          "\n" +
+          (file ||
+            (action === "push"
+              ? "→ origin/" + branch
+              : "upstream · fast-forward only")),
+      )) === null
+    )
+      return;
+  }
+  const result = await api(repo.dir, action, { branch, file, text });
+  toast(result || action + " 완료");
+  if (task.repos.includes(repo)) await go(task, r, mode);
+}
+async function overview(token: number) {
+  const md = await api(task.dir, "read", { file: "TASK.md" });
+  if (token !== generation) return;
+  work.innerHTML =
+    "<article><h1>" +
+    esc(short(task)) +
+    "</h1>" +
+    task.repos
+      .map((x, i) => {
+        const s = state(x);
+        return (
+          '<div class="row repoLine"><button data-id="open' +
+          i +
+          '" title="' +
+          esc(x.dir) +
+          '"><b>' +
+          esc(x.name) +
+          (x.linked ? " ↗" : "") +
+          '</b><code class="ellipsis">' +
+          esc(s.branch) +
+          '</code></button><span class="' +
+          (s.error || s.sync ? "warn" : "mint") +
+          '">' +
+          esc(
+            s.error ||
+              s.sync ||
+              (s.changes.length ? s.changes.length + "건" : "Clean"),
+          ) +
+          "</span><small>" +
+          esc(x.version?.trim()) +
+          "</small>" +
+          btn("npm" + i, x.installed ? "재설치" : "설치") +
+          btn("dev" + i, "dev", "Play") +
+          btn("term" + i, "", "Terminal", "", "터미널") +
+          "</div>"
+        );
+      })
+      .join("") +
+    '<h2>TASK.md</h2><div class="notes">' +
+    DOMPurify.sanitize(marked.parse(md, { async: false }), {
+      ALLOWED_TAGS: [
+        "p",
+        "a",
+        "h1",
+        "h2",
+        "h3",
+        "ul",
+        "ol",
+        "li",
+        "code",
+        "pre",
+        "strong",
+        "em",
+        "br",
+        "blockquote",
+        "hr",
+      ],
+      ALLOWED_ATTR: ["href"],
+    }) +
+    "</div></article>";
+  work.querySelectorAll("a").forEach((link) => {
+    link.onclick = (e) => {
+      e.preventDefault();
+      const url = link.getAttribute("href") || "";
+      if (/^https?:\/\//.test(url)) api(r.dir, "link", { text: url });
+      else copy(url);
+    };
+  });
+  bind(work, async (id) => {
+    const repo = task.repos[+id.replace(/\D/g, "")];
+    if (id.startsWith("open")) return go(task, repo, "changes");
+    focusRepo(repo);
+    if (id.startsWith("term")) return start(repo);
+    if (id.startsWith("dev")) {
+      if ((await ask("npm run dev", repo.dir)) !== null)
+        await start(repo, "dev");
+      return;
+    }
+    const cmd = await ask(
+      "설치 명령 선택",
+      repo.name + " · ci 또는 install 입력",
+      "ci",
+    );
+    if (cmd === "ci" || cmd === "install") install(repo, cmd);
+  });
+}
+function extensions(file: string) {
+  return [basicSetup, oneDark, language(file), picker];
+}
+function panel() {
+  work.innerHTML =
+    '<div class="split"><div class="list"></div><div class="column"><div class="tabs"></div><div class="editor"></div></div></div>';
+}
+function release() {
+  view?.destroy();
+  view = undefined;
+  opened = undefined;
+}
+function textOf(v: EditorView) {
+  return v.state.sliceDoc();
+}
+type Opened = {
+  file: string;
+  original: string;
+  editor: EditorView;
+  dir: string;
+};
+let opened: Opened | undefined;
+function dirty() {
+  return opened && opened.original !== textOf(opened.editor);
+}
+let fileRequest = 0;
+async function files(token: number) {
+  panel();
+  const names = (await api(r.dir, "files")).split("\0").filter(Boolean).sort();
+  if (token !== generation) return;
+  const tabs: string[] = JSON.parse(
+    localStorage["tabs" + r.dir] || "[]",
+  ).filter((x: string) => names.includes(x));
+  $(".list").innerHTML =
+    '<input id="find" placeholder="파일 찾기 ⌘ P" aria-label="파일 검색"><input id="grep" placeholder="내용 검색 ⌘ ⇧ F ↵" aria-label="내용 검색"><div id="results"></div>';
+
+  function list(rows: { file: string; line?: number; label?: string }[]) {
+    const root = $("#results");
+    if (!input("#find").value && !input("#grep").value) {
+      const folders = [...new Set(rows.map((x) => x.file.split("/")[0]))];
+      root.innerHTML = folders
+        .map((dir) =>
+          rows.some((x) => x.file.startsWith(dir + "/"))
+            ? "<details><summary>" +
+              folderIcon(dir) +
+              " " +
+              esc(dir) +
+              "</summary></details>"
+            : '<button data-id="' +
+              rows.findIndex((x) => x.file === dir) +
+              '">' +
+              fileIcon(dir) +
+              esc(dir) +
+              "</button>",
+        )
+        .join("");
+      root.className = "tree";
+      root.querySelectorAll("details").forEach((el) => {
+        const dir = el.textContent!.trim();
+        el.ontoggle = () => {
+          if (el.open && el.childElementCount === 1)
+            el.insertAdjacentHTML(
+              "beforeend",
+              tree(
+                rows.flatMap(({ file }, i) =>
+                  file.startsWith(dir + "/")
+                    ? [
+                        {
+                          file: file.slice(dir.length + 1),
+                          row: btn(
+                            String(i),
+                            basename(file),
+                            "FileText",
+                            "",
+                            file,
+                          ),
+                        },
+                      ]
+                    : [],
+                ),
+              ),
+            );
+        };
+      });
+    } else
+      root.innerHTML =
+        rows
+          .slice(0, 500)
+          .map(
+            ({ file, label }, i) =>
+              '<button data-id="' +
+              i +
+              '">' +
+              fileIcon(file) +
+              '<span class="ellipsis">' +
+              esc(basename(file)) +
+              '<small class="ellipsis">' +
+              esc(label || file) +
+              "</small></span></button>",
+          )
+          .join("") || "<p>검색 결과 없음</p>";
+    bind(root, (id) => open(rows[+id].file, rows[+id].line));
+  }
+  input("#find").oninput = () => {
+    input("#grep").value = "";
+    list(
+      names
+        .filter((x) =>
+          x.toLowerCase().includes(input("#find").value.toLowerCase()),
+        )
+        .map((file) => ({ file })),
+    );
+  };
+  input("#find").onkeydown = (e) => {
+    if (e.key === "Enter") $("#results button")?.click();
+  };
+  input("#grep").onkeydown = async (e) => {
+    if (e.key === "Enter" && input("#grep").value) {
+      input("#find").value = "";
+      const found = await api(r.dir, "search", { query: input("#grep").value });
+      if (token !== generation) return;
+      list(
+        found.split("\n").flatMap((l) => {
+          const m = l.match(/^\.\/(.*?):(\d+):(.*)$/);
+          return m
+            ? [{ file: m[1], line: +m[2], label: m[2] + " · " + m[3] }]
+            : [];
+        }),
+      );
+    }
+  };
+  list(names.map((file) => ({ file })));
+  async function open(file: string, line?: number) {
+    if (dirty())
+      return toast("먼저 저장하거나 다른 화면에서 변경을 취소하세요");
+    const req = ++fileRequest;
+    const original = await api(r.dir, "read", { file });
+    if (
+      token !== generation ||
+      req !== fileRequest ||
+      (dirty() && opened?.file !== file)
+    )
+      return;
+    release();
+    if (!tabs.includes(file)) tabs.push(file);
+    localStorage["tabs" + r.dir] = JSON.stringify(tabs);
+    localStorage["open" + r.dir] = file;
+    $(".tabs").innerHTML =
+      tabs
+        .map((x, i) =>
+          btn("f" + i, basename(x), "FileText", file === x ? "active" : "", x),
+        )
+        .join("") +
+      btn("close", "", "X", "", "탭 닫기") +
+      '<span class="grow"></span>' +
+      btn("copy", "", "Copy", "", "위치와 선택 코드 복사") +
+      btn("save", "저장");
+    $(".tabs .active").scrollIntoView({ block: "nearest" });
+    const editor = new EditorView({
+      doc: original,
+      parent: $(".editor"),
+      extensions: [
+        ...extensions(file),
+        EditorState.lineSeparator.of(original.includes("\r\n") ? "\r\n" : "\n"),
+        EditorView.updateListener.of((u) => {
+          if (u.docChanged)
+            $(".tabs .active").classList.toggle("warn", !!dirty());
+        }),
+      ],
+    });
+    view = editor;
+    opened = { editor, original, file, dir: r.dir };
+    const n = line || +localStorage["line" + r.dir + file] || 1;
+    const pos = editor.state.doc.line(Math.min(n, editor.state.doc.lines)).from;
+    editor.dispatch({
+      selection: { anchor: pos },
+      effects: EditorView.scrollIntoView(pos, { y: "center" }),
+    });
+    bind($(".tabs"), async (id) => {
+      if (id === "save") return save();
+      if (id === "close") {
+        if (dirty()) return toast("먼저 저장하세요");
+        tabs.splice(tabs.indexOf(file), 1);
+        localStorage["tabs" + r.dir] = JSON.stringify(tabs);
+        release();
+        $(".tabs").innerHTML = "";
+        if (tabs.length) open(tabs.at(-1)!);
+        return;
+      }
+      if (id === "copy") {
+        const sel = editor.state.selection.main;
+        return copy(
+          file +
+            ":" +
+            editor.state.doc.lineAt(sel.from).number +
+            "-" +
+            editor.state.doc.lineAt(sel.to).number +
+            "\n" +
+            editor.state.sliceDoc(sel.from, sel.to),
+        );
+      }
+      open(tabs[+id.slice(1)]);
+    });
+  }
+  const last = localStorage["open" + r.dir];
+  if (tabs.length) await open(tabs.includes(last) ? last : tabs[0]);
+  else $(".tabs").innerText = "파일을 선택하세요";
+}
+async function save() {
+  const doc = opened;
+  if (!doc || !dirty()) return;
+  const text = textOf(doc.editor);
+  await api(doc.dir, "save", { before: doc.original, text, file: doc.file });
+  doc.original = text;
+  if (opened === doc) $(".tabs .active").classList.toggle("warn", !!dirty());
+  toast("저장했습니다");
+}
+function drawDiff(file: string, left: string, right: string, split: boolean) {
+  const ext = [
+    ...extensions(file),
+    EditorView.lineWrapping,
+    EditorState.readOnly.of(true),
+  ];
+  const parent = $(".editor");
+  view = split
+    ? new MergeView({
+        a: { doc: left, extensions: ext },
+        b: { doc: right, extensions: ext },
+        parent,
+        collapseUnchanged: { margin: 5, minSize: 12 },
+      })
+    : new EditorView({
+        doc: right,
+        parent,
+        extensions: [
+          ...ext,
+          unifiedMergeView({
+            original: left,
+            mergeControls: false,
+            collapseUnchanged: { margin: 5, minSize: 12 },
+          }),
+        ],
+      });
+}
+type CommitFile = {
+  file: string;
+  old: string;
+  new: string;
+  code: string;
+  add: string;
+  del: string;
+};
+function counts(add: number, del: number) {
+  return (
+    '<span class="delta"><span>+' +
+    add +
+    "</span> <span>−" +
+    del +
+    "</span></span>"
+  );
+}
+async function historyView(token: number) {
+  panel();
+  const dir = r.dir;
+  const [log, local] = await Promise.all([
+    api(dir, "log"),
+    api(dir, "unpushed").catch(() => ""),
+  ]);
+  if (token !== generation) return;
+  const unpushed = new Set(local.split("\n"));
+  const commits = log
+    .trimEnd()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const [sha, date, name, ...subject] = line.split("\t");
+      return { sha, date, name, subject: subject.join(" ") };
+    });
+  const sidebar = $(".list");
+  sidebar.classList.add("history");
+  sidebar.innerHTML =
+    '<div class="scroll" id="commits">' +
+    commits
+      .map(
+        ({ sha, date, name, subject }, i) =>
+          '<button data-id="' +
+          i +
+          '"><span>' +
+          (unpushed.has(sha) ? '<span class="warn">↑ 미푸시 </span>' : "") +
+          esc(subject) +
+          "<small><code>" +
+          sha.slice(0, 8) +
+          "</code>　" +
+          esc(name) +
+          " · " +
+          date +
+          "</small></span></button>",
+      )
+      .join("") +
+    '</div><div id="changed"></div>';
+  const heading = document.createElement("div");
+  heading.className = "commitTitle";
+  $(".tabs").before(heading);
+  let request = 0;
+  async function show(index: number) {
+    const ticket = ++request;
+    const commit = commits[index];
+    release();
+    $(".editor").textContent = "";
+    $(".tabs").textContent = "변경 파일 확인 중…";
+    $("#changed").innerHTML = "";
+    $("#commits")
+      .querySelectorAll("button")
+      .forEach((el, i) => el.classList.toggle("active", i === index));
+    heading.innerHTML =
+      '<strong class="ellipsis" title="' +
+      esc(commit.subject) +
+      '">' +
+      esc(commit.subject) +
+      '</strong><div class="row"><span class="muted ellipsis">' +
+      esc(commit.name) +
+      " · " +
+      commit.date +
+      "</span>" +
+      btn("copy", commit.sha.slice(0, 8), "Copy") +
+      '<span class="grow"></span><span id="totals"></span></div>';
+    bind(heading, () => copy(commit.sha));
+    const files = await api<CommitFile[]>(dir, "commitFiles", {
+      base: commit.sha,
+    });
+    if (token !== generation || ticket !== request) return;
+    if (!files.length) {
+      $(".tabs").textContent = "첫 번째 부모와 비교한 변경 사항이 없습니다";
+      return;
+    }
+    const total = (k: "add" | "del") =>
+      files.reduce((n, f) => n + (Number(f[k]) || 0), 0);
+    $("#totals").innerHTML =
+      files.length + "개 파일　" + counts(total("add"), total("del"));
+    $("#changed").innerHTML =
+      '<input id="pathFilter" placeholder="변경 파일 찾기" aria-label="커밋 변경 파일 찾기"><div class="scroll" id="paths"></div>';
+    let indices: number[] = [];
+    const paths = $("#paths");
+    function filter() {
+      const term = input("#pathFilter").value.toLowerCase();
+      const items = files.flatMap(({ file, code, add, del }, i) => {
+        if (!file.toLowerCase().includes(term)) return [];
+        const stats = add === "-" ? "BIN" : counts(+add, +del);
+        return [
+          {
+            file,
+            row: `<button data-id="${i}" title="${esc(file)}">${fileIcon(file)}<small>${esc(code)}</small><span class="ellipsis grow">${esc(basename(file))}</span>${stats}</button>`,
+          },
+        ];
+      });
+      paths.innerHTML = items.length
+        ? tree(items)
+        : '<p class="muted">검색 결과 없음</p>';
+      indices = Array.from(paths.querySelectorAll("button"), (b) =>
+        Number(b.dataset.id),
+      );
+    }
+    async function select(i: number) {
+      const file = files[i];
+      if (!file) return;
+      const id = ++request;
+      release();
+      const area = $(".editor");
+      area.textContent = "";
+      paths
+        .querySelectorAll("button")
+        .forEach((b) =>
+          b.classList.toggle("active", Number(b.dataset.id) === i),
+        );
+      const active = paths.querySelector(".active");
+      for (
+        let folder = active?.closest("details");
+        folder;
+        folder = folder.parentElement?.closest("details")
+      ) {
+        folder.open = true;
+      }
+      active?.scrollIntoView({ block: "nearest" });
+      const pos = indices.indexOf(i);
+      const split = localStorage.split !== "0";
+      $(".tabs").innerHTML =
+        '<span class="ellipsis grow" title="' +
+        esc(file.file) +
+        '">' +
+        esc(file.file) +
+        "</span>" +
+        btn("layout", split ? "인라인" : "좌우") +
+        btn("prev", "", "ChevronLeft", "", "이전 파일") +
+        (pos + 1) +
+        " / " +
+        indices.length +
+        btn("next", "", "ChevronRight", "", "다음 파일");
+      bind($(".tabs"), (action) => {
+        if (action === "layout") {
+          localStorage.split = split ? "0" : "1";
+          return select(i);
+        }
+        select(
+          indices[
+            (pos + (action === "prev" ? -1 : 1) + indices.length) %
+              indices.length
+          ],
+        );
+      });
+      if (file.add === "-") {
+        area.innerHTML = '<p class="pad muted">바이너리 파일입니다.</p>';
+        return;
+      }
+      if (file.old === file.new) {
+        area.innerHTML =
+          '<p class="pad muted">파일 내용은 동일합니다. 파일 모드가 변경되었습니다.</p>';
+        return;
+      }
+      try {
+        const [left, right] = await Promise.all(
+          [file.old, file.new].map((base) => api(dir, "content", { base })),
+        );
+        if (token !== generation || id !== request) return;
+        drawDiff(file.file, left, right, split);
+      } catch (e) {
+        if (token === generation && id === request) area.innerText = String(e);
+      }
+    }
+    bind(paths, (i) => select(+i));
+    input("#pathFilter").oninput = () => {
+      filter();
+      if (indices.length) select(indices[0]);
+      else {
+        ++request;
+        release();
+        $(".tabs").innerHTML = "";
+        $(".editor").textContent = "";
+      }
+    };
+    filter();
+    const first = indices.find((i) =>
+      /\.(tsx?|jsx?|astro|css|html|rs)$/.test(files[i].file),
+    );
+    await select(first ?? indices[0]);
+  }
+  bind($("#commits"), (i) => show(+i));
+  if (commits.length) await show(0);
+}
+const snapshots = new Map<string, Map<string, string>>();
+const checked = new Map<string, string>();
+let visibleChange: Change | undefined,
+  visibleText = "";
+const key = (c: Change) => JSON.stringify([c.r.dir, c.kind, c.file]);
+const notes = new Map<string, string[]>();
+async function pair(c: Change) {
+  const { kind, code, r: repo, file } = c;
+  const blob = (base: string) => api(repo.dir, "blob", { base, file });
+  const old = async () => {
+    if (code === "A" || code === "?") return "";
+    if (kind === "work") return blob("");
+    return blob(kind === "staged" ? "HEAD" : kind);
+  };
+  const current = async () => {
+    if (code === "D") return "";
+    if (kind === "work") return api(repo.dir, "read", { file });
+    return blob(kind === "staged" ? "" : c.end || "HEAD");
+  };
+  return Promise.all([old(), current()]);
+}
+async function snapshot(repo: Repo) {
+  const saved = new Map<string, string>();
+  for (const c of state(repo).changes) {
+    const [left, right] = await pair(c);
+    saved.set(key(c), JSON.stringify([left, right]));
+  }
+  snapshots.set(repo.dir, saved);
+  toast("현재 세션에 " + repo.name + " 검토 기준점을 저장했습니다");
+}
+async function review(token: number) {
+  panel();
+  const list = $(".list");
+  const dir = r.dir;
+  const { branch, changes: local } = state(r);
+  const storageKey = ["base", dir, branch].join("\n");
+  const lastBase = storageKey + "\ncomparison";
+  const base = allWorktrees
+    ? "@all"
+    : (sessionStorage[storageKey] ?? (local.length ? "" : "@branch"));
+  const committed = !!base && base !== "@all" && base !== "@review";
+  const selectionKey = (repo: Repo) =>
+    (committed ? "branchChange" : "change") + repo.dir;
+  function choose(value: string) {
+    if (value === base) return;
+    allWorktrees = value === "@all";
+    if (!allWorktrees) sessionStorage[storageKey] = value;
+    if (value && value !== "@all" && value !== "@review")
+      sessionStorage[lastBase] = value;
+    return go(task, r, "changes");
+  }
+  list.classList.add("changePanel");
+  list.innerHTML =
+    '<div class="changeSwitch" role="group" aria-label="변경 범위">' +
+    btn(
+      "localChanges",
+      "미커밋 " + local.length,
+      undefined,
+      !committed ? "active" : "",
+    ) +
+    btn("branchChanges", "브랜치 변경", undefined, committed ? "active" : "") +
+    '</div><div class="scroll" id="changeFiles"></div>';
+  const contents = $("#changeFiles");
+  const toggle = $(".changeSwitch");
+  for (const button of toggle.querySelectorAll("button"))
+    button.setAttribute(
+      "aria-pressed",
+      String(button.classList.contains("active")),
+    );
+  bind(toggle, (id) =>
+    choose(id === "localChanges" ? "" : sessionStorage[lastBase] || "@branch"),
+  );
+  const branches = committed
+    ? (await api(dir, "branches")).split("\n").filter(Boolean)
+    : [];
+  if (token !== generation) return;
+  contents.innerHTML =
+    '<select aria-label="비교 기준" id="base">' +
+    (committed
+      ? '<option value="@branch">비교 기준 · 자동</option><optgroup label="기준 브랜치 직접 선택">' +
+        branches.map((b) => "<option>" + esc(b) + "</option>").join("") +
+        "</optgroup>"
+      : '<option value="">현재 워크트리</option><option value="@all">업무 전체</option>' +
+        (snapshots.has(dir)
+          ? '<option value="@review">기준점 이후 · 현재 폴더</option>'
+          : "")) +
+    '</select><div id="changeRows"></div>';
+  input("#base").value = base;
+  input("#base").onchange = () => choose(input("#base").value);
+  const changeRows = $("#changeRows");
+  let seq = 0,
+    rows: Change[] = [];
+  async function draw() {
+    const ticket = ++seq;
+    let comparison = "",
+      failure = "";
+    rows = base === "@all" ? changes() : state(r).changes;
+    if (base === "@review") {
+      const saved = snapshots.get(r.dir);
+      if (!saved) {
+        await choose("");
+        return;
+      }
+      const updated: Change[] = [];
+      for (const c of state(r).changes) {
+        if (saved.get(key(c)) !== JSON.stringify(await pair(c)))
+          updated.push(c);
+      }
+      rows = updated;
+    } else if (committed) {
+      $(".tabs").innerText = "브랜치 변경 확인 중…";
+      const prBase = base === "@branch" ? await pullBase(dir, branch) : "";
+      if (token !== generation || ticket !== seq) return;
+      const range = await api<{
+        start: string;
+        end: string;
+        base: string;
+        files: string;
+      }>(dir, "range", { base, prBase }).catch((e) => {
+        failure = String(e) || "비교 기준을 다시 선택하세요";
+        return null;
+      });
+      if (token !== generation || ticket !== seq) return;
+      rows = [];
+      if (range) {
+        comparison =
+          (prBase ? "PR 대상 · " : "") +
+          range.base +
+          " → HEAD · " +
+          range.end.slice(0, 7);
+        const fields = range.files.split("\0");
+        for (let i = 0; i + 1 < fields.length; i += 2)
+          rows.push({
+            r,
+            kind: range.start,
+            end: range.end,
+            file: fields[i + 1],
+            code: fields[i],
+          });
+      }
+    }
+    if (ticket !== seq || token !== generation) return;
+    if (committed && !failure)
+      $("button[data-id=branchChanges] span").textContent =
+        "브랜치 변경 " + rows.length;
+    const groups = new Map<string, { file: string; row: string }[]>();
+    rows.forEach((c, i) => {
+      const stage = ["work", "staged"].includes(c.kind),
+        isStaged = c.kind === "staged";
+      const group =
+        c.r.name + (stage ? (isStaged ? " · Staged" : " · Changes") : "");
+      if (!groups.has(group)) groups.set(group, []);
+      const row =
+        '<div class="row">' +
+        btn(
+          "f" + i,
+          c.code + "　" + basename(c.file),
+          checked.has(key(c)) ? "Check" : "FileText",
+          "",
+          c.file,
+        ) +
+        (stage
+          ? btn(
+              "g" + i,
+              "",
+              isStaged ? "Minus" : "Plus",
+              "",
+              isStaged ? "Unstage" : "Stage",
+            )
+          : "") +
+        "</div>";
+      groups.get(group)!.push({ file: c.file, row });
+    });
+    changeRows.innerHTML =
+      (committed
+        ? '<p class="muted" style="overflow-wrap:anywhere">' +
+          esc(comparison) +
+          "</p>"
+        : btn(
+            "snap",
+            "기준점 저장",
+            "Camera",
+            "",
+            "현재 폴더의 변경 상태 저장",
+          ) +
+          btn(
+            "stage",
+            "부분 Stage",
+            "Terminal",
+            "",
+            "현재 폴더에서 git add -p",
+          )) +
+      btn(
+        "notes",
+        "메모 복사 · " + (notes.get(task.dir)?.length || 0),
+        "Copy",
+      ) +
+      [...groups]
+        .map(
+          ([label, items]) =>
+            "<h4>" + esc(label) + " · " + items.length + "</h4>" + tree(items),
+        )
+        .join("");
+    if (rows.some((c) => c.r.dir === r.dir)) {
+      const i = rows.findIndex(
+        (c) => c.r.dir === r.dir && key(c) === localStorage[selectionKey(r)],
+      );
+      await show(i >= 0 ? i : rows.findIndex((c) => c.r.dir === r.dir));
+    } else
+      $(".tabs").innerText =
+        state(r).error ||
+        failure ||
+        (committed
+          ? "비교 기준 이후 변경된 파일이 없습니다"
+          : "변경 사항이 없습니다");
+  }
+  async function show(i: number) {
+    const c = rows[i],
+      ticket = ++seq;
+    if (token !== generation) return;
+    if (c.r.dir !== r.dir) {
+      if (!allWorktrees) return;
+      focusRepo(c.r);
+      localStorage[selectionKey(r)] = key(c);
+      return go(task, r, "changes");
+    }
+    localStorage[selectionKey(r)] = key(c);
+    const [original, right] = await pair(c);
+    if (ticket !== seq || token !== generation) return;
+    release();
+    visibleChange = c;
+    visibleText = JSON.stringify([original, right]);
+    if (checked.get(key(c)) !== visibleText) checked.delete(key(c));
+    const saved = snapshots.get(r.dir)?.get(key(c));
+    const left = base === "@review" && saved ? JSON.parse(saved)[1] : original;
+    const split = localStorage.split !== "0";
+    list
+      .querySelectorAll<HTMLButtonElement>('button[data-id^="f"]')
+      .forEach((b) => b.classList.toggle("active", b.dataset.id === "f" + i));
+    $(".tabs").innerHTML =
+      '<span class="ellipsis grow" title="' +
+      esc(c.file) +
+      '">' +
+      esc(c.file) +
+      "</span>" +
+      btn("layout", split ? "인라인" : "좌우") +
+      btn("note", "", "MessageSquare", "", "선택한 줄에 메모") +
+      btn("check", checked.has(key(c)) ? "검토 취소" : "검토 완료", "Check") +
+      btn("next", "", "ChevronRight", "", "다음 미검토 파일");
+    drawDiff(c.file, left, right, split);
+    bind($(".tabs"), async (id) => {
+      if (id === "layout") {
+        localStorage.split = split ? "0" : "1";
+        return show(i);
+      }
+      if (id === "note") {
+        const v = view instanceof MergeView ? view.b : (view as EditorView);
+        const where =
+          r.name +
+          " / " +
+          c.file +
+          ":" +
+          v.state.doc.lineAt(v.state.selection.main.from).number;
+        const target = task.dir;
+        const msg = await ask("리뷰 메모", where, "");
+        if (msg) {
+          notes.set(target, [
+            ...(notes.get(target) || []),
+            where + "\n- " + msg,
+          ]);
+          if (token === generation)
+            list.querySelector<HTMLElement>("[data-id=notes] span")!.innerText =
+              "메모 복사 · " + notes.get(target)!.length;
+        }
+      }
+      if (id === "check") {
+        if (checked.has(key(c))) checked.delete(key(c));
+        else checked.set(key(c), visibleText);
+        return draw();
+      }
+      if (id === "next") {
+        for (let j = 1; j <= rows.length; j++) {
+          const n = (i + j) % rows.length;
+          if (!checked.has(key(rows[n]))) return show(n);
+        }
+        toast("검토 완료");
+      }
+    });
+  }
+  bind(contents, async (id) => {
+    if (id === "snap") {
+      await snapshot(r);
+      if (
+        token === generation &&
+        !input("#base").querySelector('option[value="@review"]')
+      ) {
+        input("#base").append(new Option("기준점 이후 · 현재 폴더", "@review"));
+      }
+      return;
+    }
+    if (id === "notes") {
+      const entries = notes.get(task.dir);
+      return entries
+        ? copy(entries.join("\n\n"))
+        : toast("작성한 메모가 없습니다");
+    }
+    if (id === "stage") return start(r, "stage");
+    const i = +id.slice(1),
+      c = rows[i];
+    if (id[0] === "f") return show(i);
+    gitAction(c.kind === "staged" ? "unstage" : "add", c.r, c.file);
+  });
+  await draw();
+}
+let polling = false;
+async function poll() {
+  if (
+    document.hidden ||
+    polling ||
+    !r ||
+    !task.repos.length ||
+    scanning ||
+    $("#ask").hasAttribute("open")
+  )
+    return;
+  polling = true;
+  const token = generation;
+  try {
+    const before = JSON.stringify(state(r));
+    await status(r);
+    if (token !== generation) return;
+    if (before !== JSON.stringify(state(r))) {
+      chrome();
+      if (mode === "changes" || mode === "overview")
+        return await go(task, r, mode);
+    }
+    if (
+      mode === "changes" &&
+      visibleChange &&
+      visibleChange.r.dir === r.dir &&
+      ["work", "staged"].includes(visibleChange.kind)
+    ) {
+      const updated = JSON.stringify(await pair(visibleChange));
+      if (token === generation && updated !== visibleText)
+        await go(task, r, mode);
+    }
+    if (opened) {
+      const doc = opened;
+      const line = doc.editor.state.doc.lineAt(
+        doc.editor.state.selection.main.head,
+      ).number;
+      localStorage["line" + doc.dir + doc.file] = line;
+      const disk = await api(doc.dir, "read", { file: doc.file });
+      if (opened === doc && disk !== doc.original && !dirty()) {
+        doc.original = disk;
+        doc.editor.dispatch({
+          changes: { from: 0, to: doc.editor.state.doc.length, insert: disk },
+        });
+      }
+    }
+  } finally {
+    polling = false;
+  }
+}
+window.addEventListener("keydown", async (e) => {
+  if (!e.metaKey || !r || document.querySelector("dialog[open]")) return;
+  const k = e.key.toLowerCase();
+  if (k === "s") {
+    e.preventDefault();
+    save();
+  }
+  if (k === "k") {
+    e.preventDefault();
+    input("#filter").select();
+  }
+  if (k === "p" || (k === "f" && e.shiftKey)) {
+    e.preventDefault();
+    if (mode !== "files") await go(task, r, "files");
+    input(k === "p" ? "#find" : "#grep")?.select();
+  }
+  if (k === "j") {
+    e.preventDefault();
+    $("#shells button").click();
+  }
+});
+async function boot() {
+  await getCurrentWindow().onCloseRequested(async (e) => {
+    if (dirty()) {
+      e.preventDefault();
+      if ((await ask("저장하지 않고 닫을까요?", opened!.file)) !== null)
+        await getCurrentWindow().destroy();
+    }
+  });
+  await initShell();
+  await scan();
+  setInterval(poll, 4000);
+  setInterval(() => {
+    if (!document.hidden) scan();
+  }, 15000);
+}
+boot();

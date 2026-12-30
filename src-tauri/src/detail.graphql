@@ -1,0 +1,7 @@
+fragment Detail on PullRequest {
+        id number title body url state isDraft baseRefName headRefName headRefOid reviewDecision updatedAt
+        latestReviews(last:50) {nodes{author{login} state submittedAt url}}
+        reviews(last:50) {nodes{id author{login} state body submittedAt url}}
+        comments(last:30) {nodes{author{login} body createdAt url}}
+        reviewThreads {totalCount}
+}

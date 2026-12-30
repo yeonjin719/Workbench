@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <title>Workbench</title>
+    <link rel="stylesheet" href="app.css" />
+  </head>
+  <body>
+    <aside>
+      <header>
+        <strong class="brand">W</strong><b>Workbench</b
+        ><span class="grow"></span
+        ><button id="refresh" title="새로고침"></button>
+      </header>
+      <div class="pad">
+        <input
+          id="filter"
+          placeholder="업무 찾기   ⌘ K"
+          aria-label="업무 찾기"
+        />
+      </div>
+      <button id="mine">내 PR</button>
+      <section id="tasks"></section>
+      <footer>
+        CurrentTasks<span class="grow"></span><span id="count"></span>
+      </footer>
+    </aside>
+    <main>
+      <header id="top"></header>
+      <nav id="nav"></nav>
+      <section id="work"></section>
+      <div id="resize"></div>
+      <div id="dock">
+        <nav id="shells"></nav>
+        <div id="screen"></div>
+      </div>
+      <footer id="status"></footer>
+    </main>
+    <dialog id="myPRs"></dialog>
+    <dialog id="ask">
+      <form method="dialog">
+        <h3></h3>
+        <div></div>
+        <textarea rows="4"></textarea>
+        <nav>
+          <button value="cancel">취소</button
+          ><button class="primary" value="ok">확인</button>
+        </nav>
+      </form>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+    <script src="app.js"></script>
+  </body>
+</html>

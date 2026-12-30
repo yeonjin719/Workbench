@@ -1,0 +1,15 @@
+query($filter:String!, $after:String) {
+  viewer { login }
+  search(type:ISSUE,query:$filter,first:50,after:$after) {
+    issueCount
+    pageInfo { endCursor hasNextPage }
+    nodes {
+      ... on PullRequest {
+        id number title url state isDraft headRefName baseRefName reviewDecision updatedAt
+        repository { nameWithOwner }
+        author { login }
+        latestReviews(last:20) {nodes{state}}
+      }
+    }
+  }
+}
