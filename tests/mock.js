@@ -12,7 +12,19 @@ const review = {
   state: "APPROVED",
   submittedAt: "2026-12-29T16:07:00Z",
 };
-export const invoke = async (cmd, { a }) => {
+export const invoke = async (cmd, args = {}) => {
+  const { a } = args;
+  if (cmd === "memory_pressure") return window.pressure || 1;
+  if (cmd === "processes")
+    return {
+      pressure: window.pressure || 1,
+      list: [{ id: 1, pid: "42", name: "node", rss: "4096", port: "*:3010" }],
+    };
+  if (cmd === "start") (window.starts ??= []).push(args.job);
+  if (cmd === "input" && args.text === "\x03")
+    (window.stopped ??= []).push(args.id);
+  if (a?.action === "status" && a.dir === "r" && window.hold)
+    await new Promise((resolve) => (window.resume = resolve));
   if (cmd !== "request") return;
   const testPR = {
     id: "test",
@@ -38,6 +50,10 @@ export const invoke = async (cmd, { a }) => {
     window.reply = a;
     return { ...msg, body: a.text, createdAt: "2026-12-30T09:42:00Z" };
   }
+  if (a.action === "restore") {
+    window.restore = { dir: a.dir, ...JSON.parse(a.plan) };
+    return "모의 복원";
+  }
   if (a.action === "finder") window.revealed = a.dir;
   if (a.action === "removeWorktree") window.removed = a.dir;
   if (a.action === "copyPR") window.copied = a.url;
@@ -58,14 +74,38 @@ export const invoke = async (cmd, { a }) => {
       start: "abc",
       end: "123456789",
       base: a.prBase || a.base,
-      files: "M\0src/committed.ts\0",
+      files:
+        ":100644 100644 abc " +
+        (window.updated ? "c" : "b").repeat(40) +
+        " M\0src/committed.ts\0",
     },
-    status: window.clean
-      ? "## feature\0"
-      : "## feature\0 M src/shared.ts\0 M src/" + a.dir + ".ts\0",
+    status: {
+      head: "ab12345678",
+      branch: "feature",
+      sync: "",
+      changes: window.clean
+        ? []
+        : window.restoreFixture
+          ? [
+              { file: "src/staged.ts", kind: "staged", code: "M", stamp: "m" },
+              { file: "src/work.ts", kind: "work", code: "D", stamp: "d" },
+              { file: "src/new.ts", kind: "work", code: "?", stamp: "n" },
+            ]
+          : ["src/shared.ts", "src/" + a.dir + ".ts"].map((file) => ({
+              file,
+              code: "M",
+              kind: "work",
+              stamp: window.stamp || "v1",
+            })),
+    },
     branches: "main",
     blob: a.base === "123456789" ? "new" : "old",
-    previewRemove: { branch: "work", head: "abcdef12", ignored: [] },
+    previewRemove: {
+      dir: a.dir,
+      branch: "fix/session-expired",
+      head: "abcdef123456",
+      ignored: [".astro/", "node_modules/"],
+    },
     previewDevelop: {
       target: "/Users/demo/Documents/Workbench/ExampleWeb",
       source: "abcdefghi",
@@ -100,7 +140,9 @@ export const invoke = async (cmd, { a }) => {
     read:
       a.file === "style.css"
         ? ".x {color:#123456; background:rgba(2, 4, 6, 0.3);border-color:hsl(120, 40%, 60%)}"
-        : "# 업무",
+        : window.stamp === "v2"
+          ? "revised code"
+          : "# 업무",
     prStatus: {
       pr: {
         ...testPR,
@@ -140,6 +182,7 @@ export const invoke = async (cmd, { a }) => {
     },
     threads: [false, true].map((isResolved) => ({
       path: "src/test.ts",
+      line: 42,
       id: "thread-" + isResolved,
       viewerCanReply: true,
       isResolved,
@@ -166,6 +209,9 @@ export const invoke = async (cmd, { a }) => {
       add: "1",
       del: "1",
     })),
-    content: "const value = " + (a.base === "a" ? 1 : 2),
+    content:
+      a.base === "b".repeat(40)
+        ? "last review"
+        : "const value = " + (a.base === "a" ? 1 : 2),
   }[a.action];
 };

@@ -232,6 +232,68 @@ fn load_threads(d: &Path, id: &str, query: &str) -> Result<Vec<Value>> {
     }
     Ok(result)
 }
+fn workspace_status(d: &Path) -> Result<Value> {
+    use std::os::unix::fs::MetadataExt;
+    let raw = git(
+        d,
+        &["status", "-bz", "--porcelain=v2", "--no-renames", "-uall"],
+    )?;
+    let mut head = "";
+    let mut branch = "";
+    let mut sync = Vec::new();
+    let mut changes = Vec::new();
+    for record in raw.split_terminator('\0') {
+        if let Some(oid) = record.strip_prefix("# branch.oid ") {
+            head = oid;
+            continue;
+        }
+        if let Some(head) = record.strip_prefix("# branch.head ") {
+            branch = head;
+            continue;
+        }
+        if let Some(counts) = record.strip_prefix("# branch.ab ") {
+            for n in counts
+                .split_whitespace()
+                .filter(|n| !matches!(*n, "+0" | "-0"))
+            {
+                sync.push(n.replace('+', "↑").replace('-', "↓"));
+            }
+            continue;
+        }
+        if record.starts_with("# ") {
+            continue;
+        }
+        // Split only the fixed fields so paths retain spaces and newlines.
+        let (xy, path, index, staged) = if let Some(path) = record.strip_prefix("? ") {
+            (".?", path, "", String::new())
+        } else {
+            let count = if record.starts_with("u ") { 11 } else { 9 };
+            let fields: Vec<_> = record.splitn(count, ' ').collect();
+            if fields.len() != count || fields[1].len() != 2 {
+                return Err("Git 상태 형식 오류".into());
+            }
+            (
+                fields[1],
+                fields[count - 1],
+                &record[..record.len() - fields[count - 1].len()],
+                format!("{} {} {} {}", fields[3], fields[4], fields[6], fields[7]),
+            )
+        };
+        let (x, y) = xy.split_at(1);
+        if x != "." {
+            changes.push(json!({"kind":"staged","file":path,"code":x,"stamp":staged}));
+        }
+        if y != "." {
+            let disk = fs::symlink_metadata(d.join(path))
+                .map(|m| format!("{}:{}:{}:{}", m.ino(), m.len(), m.mtime(), m.mtime_nsec()))
+                .unwrap_or_default();
+            changes
+                .push(json!({"kind":"work","file":path,"code":y,"stamp":format!("{index}{disk}")}));
+        }
+    }
+    Ok(json!({"head":head,"branch":branch,"sync":sync.join(", "),"changes":changes}))
+}
+
 fn op(d: &Path, a: &Value) -> Result<Value> {
     let s = |k: &str| a[k].as_str().unwrap_or("");
     let f = s("file");
@@ -469,10 +531,14 @@ fn op(d: &Path, a: &Value) -> Result<Value> {
             fs::rename(&tmp, p).map_err(err)?;
             String::new()
         }
-        "status" => git(
-            d,
-            &["status", "-bz", "--porcelain=v1", "--no-renames", "-uall"],
-        )?,
+        "status" => return workspace_status(d),
+        "restore" => {
+            return restore::apply(
+                d,
+                &serde_json::from_str(s("plan")).map_err(err)?,
+                restore::trash,
+            )
+        }
         "files" => run(
             d,
             "/opt/homebrew/bin/rg",
@@ -572,7 +638,8 @@ fn op(d: &Path, a: &Value) -> Result<Value> {
                 d,
                 &[
                     "diff",
-                    "--name-status",
+                    "--raw",
+                    "--no-abbrev",
                     "-z",
                     "--no-renames",
                     start.trim(),
@@ -669,6 +736,7 @@ async fn request(a: Value, workspace: State<'_, Workspace>) -> Result<Value> {
 }
 mod develop;
 mod remove;
+mod restore;
 mod shell;
 fn main() {
     tauri::Builder::default()
@@ -679,6 +747,7 @@ fn main() {
             shell::start,
             shell::input,
             shell::resize,
+            shell::memory_pressure,
             shell::processes
         ])
         .run(tauri::generate_context!())
@@ -739,11 +808,15 @@ mod tests {
         assert!(op(d, &save).is_err());
         assert_eq!(read(&d.join(f)).unwrap(), "three");
         assert_eq!(act("blob").unwrap(), "two");
-        assert!(act("status")
-            .unwrap()
-            .as_str()
-            .unwrap()
-            .contains("MM file name.ts"));
+        let changes = act("status").unwrap()["changes"].clone();
+        assert_eq!(changes[0]["file"], f);
+        assert_eq!(changes[0]["kind"], "staged");
+        assert_eq!(changes[1]["kind"], "work");
+        fs::write(d.join(f), "three more").unwrap();
+        let updated = act("status").unwrap();
+        assert_ne!(changes[1]["stamp"], updated["changes"][1]["stamp"]);
+        assert_eq!(changes[0]["stamp"], updated["changes"][0]["stamp"]);
+        fs::write(d.join(f), "three").unwrap();
         act("unstage").unwrap();
         assert_eq!(act("blob").unwrap(), "one");
         assert!(file(d, "../TASK.md").is_err());
@@ -755,7 +828,9 @@ mod tests {
             &json!({"action":"range","base":"@branch","prBase":"review-base"}),
         )
         .unwrap();
-        assert_eq!(range["files"], "M\0file name.ts\0A\0image.bin\0");
+        let raw = range["files"].as_str().unwrap();
+        assert!(raw.contains(" M\0file name.ts\0"));
+        assert!(raw.ends_with(" A\0image.bin\0"));
         assert_eq!(range["end"], rev(d, "HEAD").unwrap());
         git(d, &["branch", "child", "review-base"]).unwrap();
         git(d, &["switch", "child"]).unwrap();

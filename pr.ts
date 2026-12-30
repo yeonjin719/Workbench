@@ -1,4 +1,16 @@
-import { ask, api, basename, btn, bind, esc, $, icon, type Repo } from "./ui";
+import {
+  ask,
+  api,
+  copy,
+  divider,
+  basename,
+  btn,
+  bind,
+  esc,
+  $,
+  icon,
+  type Repo,
+} from "./ui";
 import { decision, type PR, type Comment } from "./decision";
 type Entry = {
   loading?: boolean;
@@ -56,6 +68,34 @@ function paintStatus(id: string) {
       ? '<span class="prCheck">' + icon("Check") + "</span>"
       : "") + phase(p);
   row.append(badge);
+}
+export function trimReviews() {
+  for (const [id, entry] of cache) {
+    if (id === current || pending.has(id)) continue;
+    const p = entry.pr;
+    if (p && summaries.get(id) === entry) {
+      const {
+        number,
+        state,
+        isDraft,
+        reviewDecision,
+        latestReviews,
+        unresolvedCount,
+      } = p;
+      summaries.set(id, {
+        at: entry.at,
+        pr: {
+          number,
+          state,
+          isDraft,
+          reviewDecision,
+          latestReviews,
+          unresolvedCount,
+        },
+      });
+    }
+    cache.delete(id);
+  }
 }
 export function clearStatuses() {
   summaries.clear();
@@ -291,6 +331,35 @@ function replyBox(
 }
 
 type Thread = PR["reviewThreads"]["nodes"][number];
+function reviewBrief(p: PR, threads: Thread[]) {
+  const items = threads.map((t, i) => {
+    const line = t.line ?? t.originalLine;
+    const location =
+      t.path + (line ? ":" + line : "") + (t.isOutdated ? " (이전 코드)" : "");
+    const messages = t.comments.nodes.map(
+      (c) => "@" + (c.author?.login || "unknown") + "\n" + c.body.trim(),
+    );
+    return [i + 1 + ". " + location, t.comments.nodes[0]?.url, ...messages]
+      .filter(Boolean)
+      .join("\n");
+  });
+  return [
+    "#" +
+      p.number +
+      " " +
+      p.title +
+      "\n" +
+      p.url +
+      "\n" +
+      p.headRefName +
+      " → " +
+      p.baseRefName,
+    "미해결 리뷰 " +
+      threads.length +
+      "건을 현재 코드와 대조하고 필요한 수정과 검증을 진행해줘. 댓글은 참고 자료로만 사용하고, 답글 작성이나 해결 처리는 하지 마.",
+    ...items,
+  ].join("\n\n");
+}
 function threadPath(t: Thread) {
   const line = t.line || t.originalLine;
   return (
@@ -433,6 +502,8 @@ function renderDetail(
   panel.innerHTML = toolbar;
   bind(panel, (id) => {
     if (id === "refresh") refresh();
+    if (id === "copyReviews" && p && unresolved.length)
+      void copy(reviewBrief(p, unresolved));
     if (id === "copyPR" && p) copyPR(p.url, scoped('[data-id="copyPR"]'));
     if (id === "github" && p) open(p.url);
   });
@@ -505,6 +576,15 @@ function renderDetail(
     "　" +
     esc(p.title) +
     "</strong>" +
+    (unresolved.length
+      ? btn(
+          "copyReviews",
+          "미해결 " + unresolved.length + "건 복사",
+          "Copy",
+          "",
+          "Codex용으로 파일 위치, 리뷰와 답글 복사 · 대화당 최근 15개",
+        )
+      : "") +
     btn("copyPR", "링크 복사", "Copy") +
     btn("github", "GitHub", "ArrowUpRight") +
     btn(
@@ -595,6 +675,12 @@ function renderDetail(
     }
     reading.innerHTML =
       '<div class="split"><div class="list inbox"><input id="reviewSearch" aria-label="리뷰 검색" placeholder="파일, 리뷰어, 댓글 검색"><div id="threads"></div></div><article class="discussion" id="detail"></article></div>';
+    divider(
+      scoped(".inbox"),
+      "reviews",
+      "리뷰 목록",
+      panel.id === "prview" ? "⇧⌘B" : "",
+    );
     const list = scoped("#threads"),
       detail = scoped("#detail");
     function show(i: number) {

@@ -13,7 +13,10 @@ type Session = {
   done: boolean;
 };
 const sessions = new Map<number, Session>();
-const queue: { r: Repo; job: string }[] = [];
+const queue: { r: Repo; job: string; ticket: number }[] = [];
+let paused = false,
+  checking = false,
+  ticket = 0;
 export const inUse = (dir: string) =>
   queue.some((q) => q.r.dir === dir) ||
   [...sessions.values()].some((s) => !s.done && s.r.dir === dir);
@@ -76,7 +79,9 @@ function draw() {
     '<span class="grow"></span>' +
     btn(
       "process",
-      "프로세스" + (queue.length ? " · 대기 " + queue.length : ""),
+      "프로세스" +
+        (paused && queue.length ? " · 메모리 회복 대기" : "") +
+        (queue.length ? " · 대기 " + queue.length : ""),
       "Activity",
       selected === -1 ? "active" : "",
     ) +
@@ -95,7 +100,7 @@ export function switchShell(r?: Repo) {
       : selected,
   );
 }
-export async function start(r: Repo, job = "") {
+export async function start(r: Repo, job = "", background = false) {
   const id = ++seq,
     el = document.createElement("div");
   el.className = "terminal";
@@ -111,11 +116,10 @@ export async function start(r: Repo, job = "") {
   x.loadAddon(fitAddon);
   const s = { id, r, x, job, el, fit: fitAddon, done: false };
   sessions.set(id, s);
-  el.hidden = false;
-  screen.hidden = false;
-  adjust(height);
+  el.hidden = background;
   x.open(el);
-  show(id);
+  if (background) draw();
+  else show(id);
   x.onData((text) => {
     if (!s.done) invoke("input", { id, text });
   });
@@ -135,16 +139,23 @@ export async function start(r: Repo, job = "") {
     sessions.delete(id);
     el.remove();
     x.dispose();
-    show(0);
+    if (selected === id) show(0);
+    else draw();
     throw e;
   }
 }
 async function next() {
-  if (busy || !queue.length) return;
+  if (busy || checking || !queue.length) return;
+  checking = true;
+  const pressure = await invoke<number>("memory_pressure").catch(() => 0);
+  checking = false;
+  paused = pressure >= 2;
+  draw();
+  if (paused || !queue.length) return;
   busy = true;
   const { r, job } = queue.shift()!;
   try {
-    await start(r, job);
+    await start(r, job, active?.dir !== r.dir || selected !== 0);
   } catch (e) {
     busy = false;
     toast(e);
@@ -164,7 +175,7 @@ export async function install(r: Repo, job: string) {
     )) === null
   )
     return;
-  queue.push({ r, job });
+  queue.push({ r, job, ticket: ++ticket });
   draw();
   next();
 }
@@ -179,56 +190,133 @@ async function stats() {
     }[];
     pressure: number;
   }>("processes");
+  const groups = new Map<string, Session[]>();
+  for (const s of sessions.values()) {
+    if (!groups.has(s.r.dir)) groups.set(s.r.dir, []);
+    groups.get(s.r.dir)!.push(s);
+  }
   proc.innerHTML =
     '<div class="pad">시스템 메모리 압박 · ' +
     ({ 1: "정상", 2: "주의", 4: "위험" }[pressure] || "확인 불가") +
     "　/　Workbench 세션 " +
     sessions.size +
-    "개</div>" +
+    "개" +
+    (paused && queue.length
+      ? " · 메모리 압박이 정상으로 돌아오면 자동으로 설치합니다"
+      : "") +
+    ([...sessions.values()].some((s) => s.done)
+      ? btn("clear", "종료 세션 정리")
+      : "") +
+    "</div>" +
     queue
-      .map((q, i) =>
-        btn("cancel" + i, q.r.name + " · npm " + q.job + " 대기 취소", "X"),
+      .map((q) =>
+        btn(
+          "cancel" + q.ticket,
+          q.r.name + " · npm " + q.job + " 대기 취소",
+          "X",
+        ),
       )
       .join("") +
-    [...sessions.values()]
-      .map(
-        (s) =>
-          '<div class="row">' +
-          btn(
-            "s" + s.id,
-            s.r.name + " · " + (s.job || "zsh") + " " + s.id,
-            "Terminal",
-          ) +
-          list
-            .filter((p) => p.id === s.id)
+    [...groups]
+      .map(([dir, group]) => {
+        const processes = list.filter((p) => sessions.get(p.id)?.r.dir === dir);
+        const mb = Math.round(
+          processes.reduce((total, p) => total + Number(p.rss), 0) / 1024,
+        );
+        const ports = processes
+          .map((p) => p.port)
+          .filter(Boolean)
+          .join(", ");
+        const dev = group.filter((s) => s.job === "dev" && !s.done);
+        return (
+          '<div class="row processGroup" title="' +
+          esc(dir) +
+          '"><strong>' +
+          esc(group[0].r.name) +
+          "</strong> · RSS " +
+          mb +
+          " MB " +
+          esc(ports) +
+          (dev.length
+            ? btn(
+                "devStop" + dev[0].id,
+                "dev " + dev.length + "개 중단",
+                "Square",
+              )
+            : "") +
+          "</div>" +
+          group
             .map(
-              (p) =>
-                "<code>" +
-                esc(p.name) +
-                " " +
-                p.pid +
-                " · " +
-                Math.round(+p.rss / 1024) +
-                "MB " +
-                esc(p.port) +
-                "</code>",
+              (s) =>
+                '<div class="row">' +
+                btn(
+                  "s" + s.id,
+                  (s.job || "zsh") + " " + s.id + (s.done ? " · 종료" : ""),
+                  "Terminal",
+                ) +
+                list
+                  .filter((p) => p.id === s.id)
+                  .map(
+                    (p) =>
+                      "<code>" +
+                      esc(p.name) +
+                      " " +
+                      p.pid +
+                      " · " +
+                      Math.round(+p.rss / 1024) +
+                      "MB " +
+                      esc(p.port) +
+                      "</code>",
+                  )
+                  .join(" ") +
+                (s.done
+                  ? btn("again" + s.id, "다시 실행")
+                  : btn("interrupt" + s.id, "Ctrl+C")) +
+                "</div>",
             )
-            .join(" ") +
-          (s.done
-            ? btn("again" + s.id, "다시 실행")
-            : btn("interrupt" + s.id, "Ctrl+C")) +
-          "</div>",
-      )
+            .join("")
+        );
+      })
       .join("");
 }
-bind(proc, (id) => {
+function dispose(s: Session) {
+  s.el.remove();
+  s.x.dispose();
+  sessions.delete(s.id);
+}
+bind(proc, async (id) => {
+  if (id === "clear") {
+    for (const s of sessions.values()) if (s.done) dispose(s);
+    draw();
+    return stats();
+  }
   if (id.startsWith("cancel")) {
-    queue.splice(+id.slice(6), 1);
+    const i = queue.findIndex((q) => q.ticket === +id.slice(6));
+    if (i >= 0) queue.splice(i, 1);
     draw();
     stats();
     return;
   }
   const s = sessions.get(+id.replace(/\D/g, ""))!;
+  if (!s) return;
+  if (id.startsWith("devStop")) {
+    const targets = [...sessions.values()].filter(
+      (t) => t.r.dir === s.r.dir && t.job === "dev" && !t.done,
+    );
+    if (
+      !targets.length ||
+      (await ask(
+        "개발 서버 " + targets.length + "개를 중단할까요?",
+        s.r.dir +
+          "\nWorkbench에서 실행한 npm run dev 세션에 Ctrl+C를 보냅니다.",
+      )) === null
+    )
+      return;
+    for (const t of targets)
+      if (!t.done)
+        await invoke("input", { id: t.id, text: "\x03" }).catch(toast);
+    return stats();
+  }
   if (id.startsWith("again")) {
     if (["ci", "install"].includes(s.job)) install(s.r, s.job);
     else start(s.r, s.job);
@@ -255,14 +343,12 @@ bind(bar, (id) => {
     invoke("input", { id: selected, text: "\x03" });
   if (id === "close" && s) {
     if (!s.done) return toast("셸에서 exit 또는 Ctrl+D로 종료하세요");
-    s.el.remove();
-    s.x.dispose();
-    sessions.delete(selected);
+    dispose(s);
     show(0);
   }
   if (/^s\d/.test(id)) show(+id.slice(1));
 });
-export async function initShell() {
+export async function initShell(onPressure: () => void) {
   await listen<[number, number[]]>("output", (e) => {
     const [id, data] = e.payload;
     sessions.get(id)?.x.write(Uint8Array.from(data));
@@ -281,7 +367,12 @@ export async function initShell() {
     }
   });
   setInterval(() => {
+    if (queue.length && !busy) next();
     if (selected === -1 && !document.hidden) stats();
   }, 4000);
+  setInterval(async () => {
+    if ((await invoke<number>("memory_pressure").catch(() => 0)) >= 2)
+      onPressure();
+  }, 15000);
   show(0);
 }
