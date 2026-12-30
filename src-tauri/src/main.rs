@@ -532,6 +532,13 @@ fn op(d: &Path, a: &Value) -> Result<Value> {
             String::new()
         }
         "status" => return workspace_status(d),
+        "restore" => {
+            return restore::apply(
+                d,
+                &serde_json::from_str(s("plan")).map_err(err)?,
+                restore::trash,
+            )
+        }
         "files" => run(
             d,
             "/opt/homebrew/bin/rg",
@@ -729,6 +736,7 @@ async fn request(a: Value, workspace: State<'_, Workspace>) -> Result<Value> {
 }
 mod develop;
 mod remove;
+mod restore;
 mod shell;
 fn main() {
     tauri::Builder::default()

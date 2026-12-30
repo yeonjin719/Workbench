@@ -33,6 +33,7 @@ import {
   Camera,
   ChevronDown,
   TriangleAlert,
+  Undo2,
 } from "lucide";
 export const icons = {
   RefreshCw,
@@ -66,6 +67,7 @@ export const icons = {
   Camera,
   ChevronDown,
   TriangleAlert,
+  Undo2,
 };
 export const $ = (s: string) => document.querySelector<HTMLElement>(s)!;
 export const input = (s: string) =>

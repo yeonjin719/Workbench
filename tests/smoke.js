@@ -141,6 +141,7 @@ setTimeout(async () => {
     )
       throw Error("branch toggle overflow");
     ok(".changeSwitch [data-id=branchChanges][aria-pressed=true]");
+    if (find(".undoFile,.undoAll")) throw Error("restore on commit");
     ok("#changeRows .tree details");
     if (find(".list [data-id=tree]")) throw Error("list mode");
     await step("localChanges");
@@ -150,6 +151,45 @@ setTimeout(async () => {
     if (find("#base").value !== "main") throw Error("lost comparison base");
     await step("localChanges");
     window.clean = false;
+    window.restoreFixture = true;
+    await step("changes");
+    await step("restoreAll");
+    const scope = () =>
+      [...document.querySelectorAll(".restorePreview li code")]
+        .map((c) => c.textContent)
+        .join();
+    if (scope() !== "src/work.ts") throw Error("unsafe default");
+    find("#includeNew").click();
+    find("#includeStaged").click();
+    if (scope() !== "src/staged.ts,src/work.ts,src/new.ts")
+      throw Error("restore list");
+    find("#ask [value=cancel]").click();
+    await wait();
+    if (window.restore) throw Error("early restore");
+    await step("u1");
+    if (scope() !== "src/work.ts" || find("#includeStaged"))
+      throw Error("single scope");
+    find("#ask [value=ok]").click();
+    await wait();
+    if (
+      window.restore?.file !== "src/work.ts" ||
+      window.restore.changes.length !== 1 ||
+      window.restore.staged
+    )
+      throw Error("single request");
+    await step("restoreAll");
+    find("#includeStaged").click();
+    find("#includeNew").click();
+    find("#ask [value=ok]").click();
+    await wait();
+    if (
+      window.restore.dir !== "r" ||
+      window.restore.file !== "" ||
+      !window.restore.staged ||
+      !window.restore.untracked
+    )
+      throw Error("bulk request");
+    window.restoreFixture = false;
     await step("changes");
     find('.list [title="src/r.ts"]').click();
     await wait();
@@ -396,7 +436,7 @@ setTimeout(async () => {
     if (!find(".cm-content").textContent.includes("#abcdef80"))
       throw Error("color " + find(".cm-content").textContent);
     document.body.appendChild(document.createElement("output")).textContent =
-      "PASS myPR panels shortcuts reviewTools since pendingOnly unseen copyReviews pressure process reviewRestore slowRepo finder rename unresolvedCount historyThread expandResolved reviewTime fixedSwitch treeOnly sidebarStatus sidebarChanges branchChanges font worktreeSwitch remove reply resolved copy outsideDetails mergePreview swatches colorAlpha material history nextFile split inline review thread general description table checkbox";
+      "PASS myPR restoreFile restoreAll panels shortcuts reviewTools since pendingOnly unseen copyReviews pressure process reviewRestore slowRepo finder rename unresolvedCount historyThread expandResolved reviewTime fixedSwitch treeOnly sidebarStatus sidebarChanges branchChanges font worktreeSwitch remove reply resolved copy outsideDetails mergePreview swatches colorAlpha material history nextFile split inline review thread general description table checkbox";
   } catch (e) {
     document.body.appendChild(document.createElement("output")).textContent =
       "FAILED " + e + " " + find("#toast").textContent;

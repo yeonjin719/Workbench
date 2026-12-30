@@ -573,6 +573,121 @@ async function developDialog(repo: Repo, branch: string, onlyPush: boolean) {
     if (!dirty() && task.repos.includes(repo)) await go(task, r, mode);
   }
 }
+async function restoreChanges(repo: Repo, one?: Change) {
+  const token = generation;
+  const { branch, head, changes } = state(repo);
+  const items = changes.filter((c) => !one || c.file === one.file);
+  const preview = document.createElement("section");
+  preview.className = "removePreview restorePreview";
+  const stageCount = items.filter((c) => c.kind === "staged").length;
+  const newCount = items.filter((c) => c.code === "?").length;
+  const option = (id: string, label: string, count: number) =>
+    !one && count
+      ? '<label><input type="checkbox" id="' +
+        id +
+        '"> ' +
+        label +
+        " " +
+        count +
+        "개 포함</label>"
+      : "";
+  preview.innerHTML =
+    "<h4>" +
+    icon("GitBranch") +
+    esc(repo.name) +
+    " · <code>" +
+    esc(branch) +
+    "</code></h4>" +
+    "<dl><dt>워크트리</dt><dd><code>" +
+    esc(repo.dir) +
+    '</code></dd><dt>복원 기준</dt><dd id="restoreBase"></dd></dl>' +
+    option("includeStaged", "스테이징한 파일", stageCount) +
+    option("includeNew", "추적하지 않는 새 파일", newCount) +
+    '<p></p><ul></ul><div class="removeWarning">' +
+    icon("TriangleAlert") +
+    "<span></span></div>";
+  const selected = (id: string) =>
+    !!preview.querySelector<HTMLInputElement>("#" + id)?.checked;
+  function plan() {
+    const staged = one ? one.kind === "staged" : selected("includeStaged");
+    const untracked = one ? one.code === "?" : selected("includeNew");
+    return {
+      branch,
+      head,
+      file: one?.file || "",
+      staged,
+      untracked,
+      changes: items.map(({ file, code, kind, stamp }) => ({
+        file,
+        code,
+        kind,
+        stamp,
+      })),
+    };
+  }
+  function update() {
+    const { staged, untracked } = plan();
+    const targets = new Map<string, string>();
+    for (const c of items) {
+      if (
+        (c.kind === "staged" && !staged) ||
+        (c.code === "?" && !untracked) ||
+        targets.has(c.file)
+      )
+        continue;
+      const trash = c.code === "?" || (c.kind === "staged" && c.code === "A");
+      targets.set(c.file, trash ? "휴지통" : c.code === "D" ? "복구" : "복원");
+    }
+    const onlyNew =
+      targets.size > 0 && [...targets.values()].every((v) => v === "휴지통");
+    preview.querySelector("#restoreBase")!.textContent = onlyNew
+      ? "macOS 휴지통"
+      : staged
+        ? "마지막 커밋 · " + head?.slice(0, 8)
+        : "스테이징된 버전 또는 마지막 커밋";
+    preview.querySelector("p")!.textContent = targets.size
+      ? "되돌릴 파일 " + targets.size + "개"
+      : "포함할 파일을 선택하세요";
+    preview.querySelector("ul")!.innerHTML = [...targets]
+      .map(
+        ([file, action]) =>
+          "<li><small>" +
+          action +
+          "</small> <code>" +
+          esc(file) +
+          "</code></li>",
+      )
+      .join("");
+    preview.querySelector(".removeWarning span")!.textContent =
+      (staged
+        ? "스테이징한 변경과 이후 수정이 함께 사라집니다. "
+        : "스테이징한 내용은 유지됩니다. ") +
+      (onlyNew
+        ? "새 파일은 휴지통으로 옮깁니다."
+        : "덮어쓴 수정 내용은 복구할 수 없습니다.");
+    const ok = document.querySelector<HTMLButtonElement>(
+      "#ask button.primary",
+    )!;
+    ok.disabled = !targets.size;
+    ok.textContent = onlyNew ? "휴지통으로 이동" : targets.size + "개 되돌리기";
+  }
+  const answer = ask(
+    one ? "이 파일을 되돌릴까요?" : "현재 워크트리의 변경을 되돌릴까요?",
+    preview,
+  );
+  const ok = document.querySelector<HTMLButtonElement>("#ask button.primary")!;
+  preview.onchange = update;
+  update();
+  $("#ask button[value=cancel]").focus();
+  const confirmed = await answer;
+  ok.disabled = false;
+  if (confirmed === null || token !== generation) return;
+  try {
+    toast(await api(repo.dir, "restore", { plan: JSON.stringify(plan()) }));
+  } finally {
+    if (token === generation) await go(task, r, mode);
+  }
+}
 async function gitAction(action: string, repo: Repo, file = "") {
   if (dirty()) return toast("먼저 파일을 저장하세요");
   const { branch, changes } = state(repo);
@@ -1367,6 +1482,15 @@ async function review(token: number) {
         ) +
         (stage
           ? btn(
+              "u" + i,
+              "",
+              "Undo2",
+              "undoFile",
+              c.code === "?" ? "새 파일을 휴지통으로 이동" : "파일 되돌리기",
+            )
+          : "") +
+        (stage
+          ? btn(
               "g" + i,
               "",
               isStaged ? "Minus" : "Plus",
@@ -1418,6 +1542,15 @@ async function review(token: number) {
         ? btn("clearNotes", "", "X", "", "이 업무의 메모 모두 삭제")
         : "") +
       "</div>" +
+      (!committed && local.length
+        ? btn(
+            "restoreAll",
+            allWorktrees ? r.name + " 전체 되돌리기" : "전체 되돌리기",
+            "Undo2",
+            "undoAll",
+            "현재 워크트리의 미커밋 변경 전체 되돌리기",
+          )
+        : "") +
       [...groups]
         .map(
           ([label, items]) =>
@@ -1582,9 +1715,11 @@ async function review(token: number) {
         ? copy(entries.join("\n\n"))
         : toast("작성한 메모가 없습니다");
     }
+    if (id === "restoreAll") return restoreChanges(r);
     if (id === "stage") return start(r, "stage");
     const i = +id.slice(1),
       c = rows[i];
+    if (id[0] === "u") return restoreChanges(c.r, c);
     if (id[0] === "f") return show(i);
     gitAction(c.kind === "staged" ? "unstage" : "add", c.r, c.file);
   });

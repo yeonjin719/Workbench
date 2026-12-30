@@ -50,6 +50,10 @@ export const invoke = async (cmd, args = {}) => {
     window.reply = a;
     return { ...msg, body: a.text, createdAt: "2026-12-30T09:42:00Z" };
   }
+  if (a.action === "restore") {
+    window.restore = { dir: a.dir, ...JSON.parse(a.plan) };
+    return "모의 복원";
+  }
   if (a.action === "finder") window.revealed = a.dir;
   if (a.action === "removeWorktree") window.removed = a.dir;
   if (a.action === "copyPR") window.copied = a.url;
@@ -76,16 +80,23 @@ export const invoke = async (cmd, args = {}) => {
         " M\0src/committed.ts\0",
     },
     status: {
+      head: "ab12345678",
       branch: "feature",
       sync: "",
       changes: window.clean
         ? []
-        : ["src/shared.ts", "src/" + a.dir + ".ts"].map((file) => ({
-            file,
-            code: "M",
-            kind: "work",
-            stamp: window.stamp || "v1",
-          })),
+        : window.restoreFixture
+          ? [
+              { file: "src/staged.ts", kind: "staged", code: "M", stamp: "m" },
+              { file: "src/work.ts", kind: "work", code: "D", stamp: "d" },
+              { file: "src/new.ts", kind: "work", code: "?", stamp: "n" },
+            ]
+          : ["src/shared.ts", "src/" + a.dir + ".ts"].map((file) => ({
+              file,
+              code: "M",
+              kind: "work",
+              stamp: window.stamp || "v1",
+            })),
     },
     branches: "main",
     blob: a.base === "123456789" ? "new" : "old",

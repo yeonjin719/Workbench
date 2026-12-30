@@ -18,7 +18,7 @@ fn target(d: &Path) -> Result<PathBuf> {
     }
     Ok(d.to_owned())
 }
-pub(super) fn clean(d: &Path) -> Result<()> {
+pub(super) fn busy(d: &Path) -> Result<bool> {
     let path = git(d, &["rev-parse", "--absolute-git-dir"])?;
     let busy = [
         "MERGE_HEAD",
@@ -30,7 +30,10 @@ pub(super) fn clean(d: &Path) -> Result<()> {
     ]
     .iter()
     .any(|f| Path::new(path.trim()).join(f).exists());
-    if busy || !git(d, &["status", "--porcelain"])?.is_empty() {
+    Ok(busy)
+}
+pub(super) fn clean(d: &Path) -> Result<()> {
+    if busy(d)? || !git(d, &["status", "--porcelain"])?.is_empty() {
         return Err(format!(
             "미커밋 변경이나 진행 중인 Git 작업을 정리하세요.\n{}",
             d.display()
