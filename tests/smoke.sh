@@ -8,4 +8,4 @@ node_modules/.bin/esbuild tests/smoke.js --bundle --outfile="$dest/app.js" \
   --alias:@tauri-apps/api/event=./tests/mock.js \
   --alias:@tauri-apps/api/window=./tests/mock.js
 browser=${CHROME:-$(find "$HOME/Library/Caches/ms-playwright" -name chrome-headless-shell -type f | head -1)}
-"$browser" --disable-background-networking --disable-gpu --virtual-time-budget=3200 --dump-dom "file://$PWD/$dest/index.html" | grep -o 'PASS myPR[^<]*'
+"$browser" --disable-background-networking --disable-gpu --virtual-time-budget=9200 --dump-dom "file://$PWD/$dest/index.html" | grep -o 'PASS myPR[^<]*'

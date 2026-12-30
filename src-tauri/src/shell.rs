@@ -119,16 +119,30 @@ pub async fn processes(sessions: State<'_, Sessions>) -> Result<Value> {
  let ps=run(&home(),"/bin/ps",&["-axo","pid=,ppid=,rss=,comm="])?;
  let ports=run(&home(),"/usr/sbin/lsof",&["-nP","-iTCP","-sTCP:LISTEN","-Fpn"]).unwrap_or_default();
  let mut listeners=HashMap::new();let mut pid="";
- for line in ports.lines(){if let Some(p)=line.strip_prefix('p'){pid=p}else if let Some(addr)=line.strip_prefix('n'){listeners.insert(pid,addr);}}
+ for line in ports.lines(){if let Some(p)=line.strip_prefix('p'){pid=p}else if let Some(addr)=line.strip_prefix('n'){listeners.entry(pid).or_insert_with(Vec::new).push(addr);}}
  let rows:Vec<_>=ps.lines().map(|l|l.split_whitespace().collect::<Vec<_>>()).filter(|p|p.len()>=4).collect();
  let mut list=vec![];
  for (id,root) in roots{
  let mut ids=HashSet::from([root.to_string()]);
  loop{let n=ids.len();for p in &rows{if ids.contains(p[1]){ids.insert(p[0].into());}}if ids.len()==n{break}}
- for p in &rows{if ids.contains(p[0]){list.push(json!({"id":id,"pid":p[0],"rss":p[2],"name":p[3].rsplit('/').next(),"port":listeners.get(p[0])}))}}
+ for p in &rows{if ids.contains(p[0]){list.push(json!({"id":id,"pid":p[0],"rss":p[2],"name":p[3].rsplit('/').next(),"port":listeners.get(p[0]).map(|v|v.join(", ")).unwrap_or_default()}))}}
  }
- let mut pressure:i32=0;let mut len=std::mem::size_of::<i32>();
- unsafe{libc::sysctlbyname(c"kern.memorystatus_vm_pressure_level".as_ptr(),(&mut pressure as *mut i32).cast(),&mut len,std::ptr::null_mut(),0);}
- Ok(json!({"list":list,"pressure":pressure}))
+ Ok(json!({"list":list,"pressure":memory_pressure()}))
  }).await.map_err(err)?
+}
+
+#[tauri::command]
+pub fn memory_pressure() -> i32 {
+    let mut pressure: i32 = 0;
+    let mut len = std::mem::size_of::<i32>();
+    unsafe {
+        libc::sysctlbyname(
+            c"kern.memorystatus_vm_pressure_level".as_ptr(),
+            (&mut pressure as *mut i32).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        );
+    }
+    pressure
 }

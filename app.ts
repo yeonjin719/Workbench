@@ -9,6 +9,7 @@ import {
   bind,
   btn,
   copy,
+  divider,
   esc,
   icon,
   input,
@@ -26,6 +27,7 @@ import { tree } from "./tree";
 import {
   sidebarPRs,
   clearStatuses,
+  trimReviews,
   pullBase,
   selectPR,
   refreshPR,
@@ -38,6 +40,7 @@ import { marked } from "marked";
 const work = $("#work"),
   tasks = $("#tasks"),
   nav = $("#nav");
+const foldTasks = divider($("aside"), "tasks", "업무 사이드바", "⌘B");
 const modes = ["overview", "changes", "files", "history", "pr"] as const;
 type Mode = (typeof modes)[number];
 type Change = {
@@ -45,9 +48,11 @@ type Change = {
   file: string;
   code: string;
   kind: string;
+  stamp: string;
   end?: string;
 };
 type Status = {
+  head?: string;
   branch: string;
   sync: string;
   changes: Change[];
@@ -72,6 +77,7 @@ const short = (t: Task) =>
       /^([a-zA-Z]+\d*)-(\d+)-/,
       (_, key, id) => key.toUpperCase() + "-" + id + " · ",
     );
+const unseen = new Set<string>();
 function side() {
   const q = input("#filter").value.toLowerCase();
   tasks.innerHTML = all
@@ -100,8 +106,9 @@ function side() {
                       ? " · " + state(x).changes.length
                       : ""),
                   x.linked ? "ArrowUpRight" : "GitBranch",
-                  "repo " + (x === r ? "active" : ""),
-                  x.dir,
+                  "repo " +
+                    (x === r ? "active" : unseen.has(x.dir) ? "unseen" : ""),
+                  x.dir + (unseen.has(x.dir) ? " · 마지막 확인 후 변경됨" : ""),
                 ),
               )
               .join("")
@@ -174,6 +181,12 @@ function chrome() {
         ),
       )
       .join("");
+  modes.forEach((id, i) => {
+    const button = nav.querySelector<HTMLButtonElement>(
+      '[data-id="' + id + '"]',
+    )!;
+    button.title += "  ⌘" + (i + 1);
+  });
   selectPR(r, s.branch);
   $("#status").innerHTML =
     '<span class="ellipsis">' +
@@ -183,33 +196,56 @@ function chrome() {
     "　" +
     (r.installed ? "node_modules ✓" : "미설치");
 }
+const refreshed = new Map<string, number>();
+async function refreshOthers(t: Task, token: number) {
+  for (const other of t.repos) {
+    if (token !== generation || document.hidden) return;
+    if (
+      other.dir === r.dir ||
+      statusRequests.has(other.dir) ||
+      Date.now() - (refreshed.get(other.dir) || 0) < 15000
+    )
+      continue;
+    const before = state(other);
+    const marked = unseen.has(other.dir);
+    await status(other);
+    const after = state(other);
+    if (
+      token === generation &&
+      (before.branch !== after.branch ||
+        before.changes.length !== after.changes.length ||
+        marked !== unseen.has(other.dir))
+    )
+      side();
+  }
+}
 const statusRequests = new Map<string, symbol>();
 async function status(repo: Repo) {
   const request = Symbol();
   statusRequests.set(repo.dir, request);
   try {
-    const [head, ...files] = (await api(repo.dir, "status")).split("\0");
-    const branch = head
-      .slice(3)
-      .split(/\.\.\.| \[/)[0]
-      .replace(/^No commits yet on /, "");
-    const sync =
-      head
-        .match(/\[(.*)\]/)?.[1]
-        .replace("behind ", "↓")
-        .replace("ahead ", "↑") || "";
-    const items: Change[] = [];
-    for (const f of files.filter(Boolean)) {
-      if (f[0] !== " " && f[0] !== "?")
-        items.push({ r: repo, kind: "staged", code: f[0], file: f.slice(3) });
-      if (f[1] !== " ")
-        items.push({ r: repo, kind: "work", code: f[1], file: f.slice(3) });
+    const data = await api<Status>(repo.dir, "status");
+    if (statusRequests.get(repo.dir) === request) {
+      const previous = states.get(repo.dir);
+      if (
+        repo.dir !== r?.dir &&
+        previous &&
+        !previous.error &&
+        statusChanged(previous, data, repo)
+      )
+        unseen.add(repo.dir);
+      states.set(repo.dir, {
+        ...data,
+        changes: data.changes.map((c) => ({ ...c, r: repo })),
+      });
+      refreshed.set(repo.dir, Date.now());
     }
-    if (statusRequests.get(repo.dir) === request)
-      states.set(repo.dir, { branch, sync, changes: items });
   } catch (e) {
     if (statusRequests.get(repo.dir) === request)
       states.set(repo.dir, { ...empty, error: String(e) });
+  } finally {
+    if (statusRequests.get(repo.dir) === request)
+      statusRequests.delete(repo.dir);
   }
 }
 const menu = document.createElement("div");
@@ -286,33 +322,42 @@ tasks.oncontextmenu = (e) => {
         "편집 내용을 저장하고 이 워크트리의 터미널과 대기 작업을 종료하세요.",
       );
     toast("워크트리와 원격 커밋 확인 중…");
-    const plan = await api<{ branch: string; head: string; ignored: string[] }>(
-      repo.dir,
-      "previewRemove",
-    );
+    const plan = await api<{
+      dir: string;
+      branch: string;
+      head: string;
+      ignored: string[];
+    }>(repo.dir, "previewRemove");
     $("#toast").hidden = true;
-    const description = [
-      repo.name,
-      repo.dir,
-      plan.branch + " · " + plan.head.slice(0, 8),
-      "",
-      "워크트리 폴더가 휴지통을 거치지 않고 삭제됩니다. 브랜치와 TASK.md는 유지됩니다.",
-      plan.ignored.length
-        ? "함께 삭제될 항목 · " + plan.ignored.join(", ")
-        : "",
-    ].join("\n");
+    const preview = document.createElement("section");
+    preview.className = "removePreview";
+    const path = plan.dir;
+    const split = path.lastIndexOf("/") + 1;
+    preview.innerHTML = `
+      <h4>${icon("Folder")}<strong>${esc(repo.name)}</strong></h4>
+      <dl>
+        <dt>브랜치</dt><dd>${icon("GitBranch")} <code>${esc(plan.branch)}</code></dd>
+        <dt>마지막 커밋</dt><dd><code>${esc(plan.head.slice(0, 8))}</code></dd>
+        <dt>폴더 위치</dt><dd><code class="removePath">${esc(path.slice(0, split))}<b>${esc(path.slice(split))}</b></code></dd>
+      </dl>
+      ${plan.ignored.length ? `<p>함께 삭제되는 항목 <small>${plan.ignored.length}개</small></p><ul>${plan.ignored.map((name) => `<li><code>${esc(name)}</code></li>`).join("")}</ul>` : ""}
+      <p class="removeWarning">${icon("TriangleAlert")}<span><b>워크트리 폴더는 휴지통을 거치지 않고 영구 삭제됩니다.</b><br>원본 저장소와 브랜치, TASK.md는 그대로 유지됩니다.</span></p>`;
     if (
       (await ask(
         "워크트리를 삭제할까요?",
-        description,
+        preview,
         undefined,
-        "워크트리 삭제",
+        "워크트리 영구 삭제",
       )) === null
     )
       return;
     if (dirty() || inUse(repo.dir)) return toast("사용 중인 워크트리입니다.");
     await api(repo.dir, "removeWorktree", { plan: JSON.stringify(plan) });
     snapshots.delete(repo.dir);
+    unseen.delete(repo.dir);
+    for (const id of reviewedText.keys())
+      if (id.startsWith("review:[" + JSON.stringify(repo.dir) + ","))
+        reviewedText.delete(id);
     statusRequests.delete(repo.dir);
     states.delete(repo.dir);
     await scan(true);
@@ -325,6 +370,7 @@ async function scan(force = false) {
   if (scanning) return;
   scanning = true;
   try {
+    if (force) refreshed.clear();
     const found = await api<Task[]>("", "scan");
     if (!force && JSON.stringify(found) === JSON.stringify(all)) return;
     if (dirty()) return;
@@ -377,12 +423,13 @@ bind(tasks, (id) => {
   } else go(task, task.repos[+id.slice(1)], "changes");
 });
 function focusRepo(repo: Repo) {
+  unseen.delete(repo.dir);
   if (r?.dir !== repo.dir) switchShell(repo);
   r = repo;
   localStorage["last" + task.dir] = r.dir;
   chrome();
 }
-async function go(t: Task, repo: Repo, m: Mode) {
+async function go(t: Task, repo: Repo, m: Mode, fresh = false) {
   if (!repo) return toast("연결된 Git 폴더가 없습니다");
   if (
     dirty() &&
@@ -393,7 +440,6 @@ async function go(t: Task, repo: Repo, m: Mode) {
     allWorktrees = false;
   const token = ++generation;
   release();
-  visibleChange = undefined;
   task = t;
   mode = m;
   localStorage.task = t.dir;
@@ -401,9 +447,14 @@ async function go(t: Task, repo: Repo, m: Mode) {
   focusRepo(repo);
   work.innerHTML = '<div class="pad muted">불러오는 중…</div>';
   work.onclick = null;
-  await Promise.all(t.repos.map(status));
+  if (m === "overview" || allWorktrees)
+    await Promise.all(
+      t.repos.filter((x) => !fresh || x.dir !== repo.dir).map(status),
+    );
+  else if (!fresh) await status(repo);
   if (token !== generation) return;
   chrome();
+  if (m !== "overview" && !allWorktrees) void refreshOthers(t, token);
   if (m === "overview") await overview(token);
   if (m === "files") await files(token);
   if (m === "changes") await review(token);
@@ -664,8 +715,17 @@ function extensions(file: string) {
 function panel() {
   work.innerHTML =
     '<div class="split"><div class="list"></div><div class="column"><div class="tabs"></div><div class="editor"></div></div></div>';
+  divider($("#work .list"), mode, "목록", "⇧⌘B");
+}
+function rememberLine() {
+  if (opened)
+    localStorage["line" + opened.dir + opened.file] =
+      opened.editor.state.doc.lineAt(
+        opened.editor.state.selection.main.head,
+      ).number;
 }
 function release() {
+  rememberLine();
   view?.destroy();
   view = undefined;
   opened = undefined;
@@ -1107,11 +1167,43 @@ async function historyView(token: number) {
   if (commits.length) await show(0);
 }
 const snapshots = new Map<string, Map<string, string>>();
-const checked = new Map<string, string>();
-let visibleChange: Change | undefined,
-  visibleText = "";
 const key = (c: Change) => JSON.stringify([c.r.dir, c.kind, c.file]);
-const notes = new Map<string, string[]>();
+const reviewKey = (c: Change) =>
+  "review:" +
+  JSON.stringify([
+    c.r.dir,
+    state(c.r).branch,
+    c.end ? "branch" : c.kind,
+    c.file,
+  ]);
+const checked = (c: Change) => localStorage.getItem(reviewKey(c)) === c.stamp;
+const stale = (c: Change) =>
+  !!localStorage.getItem(reviewKey(c)) && !checked(c);
+// Never write uncommitted source to persistent storage. Bound retained UTF-16 text to 8 MiB.
+const reviewedText = new Map<string, string>();
+function markReviewed(c: Change, right: string) {
+  const id = reviewKey(c);
+  reviewedText.delete(id);
+  if (checked(c)) {
+    localStorage.removeItem(id);
+    return;
+  }
+  localStorage.setItem(id, c.stamp);
+  if (c.kind !== "work") return;
+  reviewedText.set(id, right);
+  let size = 0;
+  for (const [key, text] of [...reviewedText].reverse()) {
+    size += text.length;
+    if (size > 4 * 1024 * 1024) reviewedText.delete(key);
+  }
+}
+function previousBlob(c: Change) {
+  if (c.kind === "work") return;
+  const oid = localStorage.getItem(reviewKey(c))?.split(" ")[3];
+  return oid && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid) ? oid : undefined;
+}
+const notes = (dir: string): string[] =>
+  JSON.parse(localStorage["notes:" + dir] || "[]");
 async function pair(c: Change) {
   const { kind, code, r: repo, file } = c;
   const blob = (base: string) => api(repo.dir, "blob", { base, file });
@@ -1145,16 +1237,16 @@ async function review(token: number) {
   const lastBase = storageKey + "\ncomparison";
   const base = allWorktrees
     ? "@all"
-    : (sessionStorage[storageKey] ?? (local.length ? "" : "@branch"));
+    : (localStorage[storageKey] ?? (local.length ? "" : "@branch"));
   const committed = !!base && base !== "@all" && base !== "@review";
   const selectionKey = (repo: Repo) =>
     (committed ? "branchChange" : "change") + repo.dir;
   function choose(value: string) {
     if (value === base) return;
     allWorktrees = value === "@all";
-    if (!allWorktrees) sessionStorage[storageKey] = value;
+    if (!allWorktrees) localStorage[storageKey] = value;
     if (value && value !== "@all" && value !== "@review")
-      sessionStorage[lastBase] = value;
+      localStorage[lastBase] = value;
     return go(task, r, "changes");
   }
   list.classList.add("changePanel");
@@ -1176,7 +1268,7 @@ async function review(token: number) {
       String(button.classList.contains("active")),
     );
   bind(toggle, (id) =>
-    choose(id === "localChanges" ? "" : sessionStorage[lastBase] || "@branch"),
+    choose(id === "localChanges" ? "" : localStorage[lastBase] || "@branch"),
   );
   const branches = committed
     ? (await api(dir, "branches")).split("\n").filter(Boolean)
@@ -1198,6 +1290,8 @@ async function review(token: number) {
   const changeRows = $("#changeRows");
   let seq = 0,
     rows: Change[] = [];
+  const filterKey = "pending:" + storageKey + (committed ? "branch" : base);
+  let pendingOnly = sessionStorage[filterKey] === "1";
   async function draw() {
     const ticket = ++seq;
     let comparison = "",
@@ -1243,7 +1337,8 @@ async function review(token: number) {
             kind: range.start,
             end: range.end,
             file: fields[i + 1],
-            code: fields[i],
+            code: fields[i].split(" ").pop()!,
+            stamp: fields[i],
           });
       }
     }
@@ -1251,6 +1346,9 @@ async function review(token: number) {
     if (committed && !failure)
       $("button[data-id=branchChanges] span").textContent =
         "브랜치 변경 " + rows.length;
+    const total = rows.length;
+    const pendingRows = rows.filter((c) => !checked(c));
+    if (pendingOnly) rows = pendingRows;
     const groups = new Map<string, { file: string; row: string }[]>();
     rows.forEach((c, i) => {
       const stage = ["work", "staged"].includes(c.kind),
@@ -1262,8 +1360,8 @@ async function review(token: number) {
         '<div class="row">' +
         btn(
           "f" + i,
-          c.code + "　" + basename(c.file),
-          checked.has(key(c)) ? "Check" : "FileText",
+          (stale(c) ? "재검토 · " : "") + c.code + "　" + basename(c.file),
+          checked(c) ? "Check" : "FileText",
           "",
           c.file,
         ) +
@@ -1279,52 +1377,81 @@ async function review(token: number) {
         "</div>";
       groups.get(group)!.push({ file: c.file, row });
     });
+    const count = notes(task.dir).length;
     changeRows.innerHTML =
-      (committed
-        ? '<p class="muted" style="overflow-wrap:anywhere">' +
+      (committed && comparison
+        ? '<p class="comparison ellipsis" title="' +
+          esc(comparison) +
+          '">' +
           esc(comparison) +
           "</p>"
+        : "") +
+      '<div class="reviewTools">' +
+      (total
+        ? btn(
+            "pendingOnly",
+            "미검토 " + pendingRows.length + "/" + total,
+            "Check",
+            pendingOnly ? "active" : "",
+            "미검토만 보기",
+          )
+        : "") +
+      '<span class="grow"></span>' +
+      (committed
+        ? ""
         : btn(
             "snap",
-            "기준점 저장",
+            "",
             "Camera",
             "",
-            "현재 폴더의 변경 상태 저장",
+            "기준점 저장 · 현재 폴더의 변경 상태 저장",
           ) +
           btn(
             "stage",
-            "부분 Stage",
+            "",
             "Terminal",
             "",
-            "현재 폴더에서 git add -p",
+            "부분 Stage · 현재 폴더에서 git add -p",
           )) +
-      btn(
-        "notes",
-        "메모 복사 · " + (notes.get(task.dir)?.length || 0),
-        "Copy",
-      ) +
+      btn("notes", String(count), "Copy", "", "리뷰 메모 복사") +
+      (count
+        ? btn("clearNotes", "", "X", "", "이 업무의 메모 모두 삭제")
+        : "") +
+      "</div>" +
       [...groups]
         .map(
           ([label, items]) =>
             "<h4>" + esc(label) + " · " + items.length + "</h4>" + tree(items),
         )
         .join("");
+    changeRows
+      .querySelector("[data-id=pendingOnly]")
+      ?.setAttribute("aria-pressed", String(pendingOnly));
     if (rows.some((c) => c.r.dir === r.dir)) {
       const i = rows.findIndex(
         (c) => c.r.dir === r.dir && key(c) === localStorage[selectionKey(r)],
       );
       await show(i >= 0 ? i : rows.findIndex((c) => c.r.dir === r.dir));
-    } else
+    } else {
+      release();
       $(".tabs").innerText =
         state(r).error ||
         failure ||
+        (rows.length ? "왼쪽에서 다른 워크트리의 파일을 선택하세요" : "") ||
+        (pendingOnly && total ? "모든 파일을 검토했습니다" : "") ||
         (committed
           ? "비교 기준 이후 변경된 파일이 없습니다"
           : "변경 사항이 없습니다");
+    }
   }
-  async function show(i: number) {
-    const c = rows[i],
-      ticket = ++seq;
+  async function show(i: number, since = false) {
+    const row = rows[i];
+    const c = committed
+      ? row
+      : (state(row.r).changes.find(
+          (item) => item.kind === row.kind && item.file === row.file,
+        ) ?? row);
+    const ticket = ++seq;
     if (token !== generation) return;
     if (c.r.dir !== r.dir) {
       if (!allWorktrees) return;
@@ -1335,12 +1462,22 @@ async function review(token: number) {
     localStorage[selectionKey(r)] = key(c);
     const [original, right] = await pair(c);
     if (ticket !== seq || token !== generation) return;
-    release();
-    visibleChange = c;
-    visibleText = JSON.stringify([original, right]);
-    if (checked.get(key(c)) !== visibleText) checked.delete(key(c));
     const saved = snapshots.get(r.dir)?.get(key(c));
-    const left = base === "@review" && saved ? JSON.parse(saved)[1] : original;
+    const prior = reviewedText.get(reviewKey(c));
+    const blob = previousBlob(c);
+    let left = base === "@review" && saved ? JSON.parse(saved)[1] : original;
+    if (since) {
+      try {
+        if (prior !== undefined) left = prior;
+        else if (blob) left = await api(c.r.dir, "content", { base: blob });
+        else throw Error();
+      } catch {
+        since = false;
+        toast("검토본을 찾지 못해 기존 비교를 표시합니다");
+      }
+      if (ticket !== seq || token !== generation) return;
+    }
+    release();
     const split = localStorage.split !== "0";
     list
       .querySelectorAll<HTMLButtonElement>('button[data-id^="f"]')
@@ -1353,13 +1490,23 @@ async function review(token: number) {
       "</span>" +
       btn("layout", split ? "인라인" : "좌우") +
       btn("note", "", "MessageSquare", "", "선택한 줄에 메모") +
-      btn("check", checked.has(key(c)) ? "검토 취소" : "검토 완료", "Check") +
+      (stale(c) ? '<span class="recheck">검토 후 변경됨</span>' : "") +
+      (stale(c) && (prior !== undefined || blob)
+        ? btn(
+            "since",
+            since ? "기존 비교로 돌아가기" : "마지막 검토 이후",
+            undefined,
+            since ? "active" : "",
+          )
+        : "") +
+      btn("check", checked(c) ? "검토 취소" : "검토 완료", "Check") +
       btn("next", "", "ChevronRight", "", "다음 미검토 파일");
     drawDiff(c.file, left, right, split);
     bind($(".tabs"), async (id) => {
+      if (id === "since") return show(i, !since);
       if (id === "layout") {
         localStorage.split = split ? "0" : "1";
-        return show(i);
+        return show(i, since);
       }
       if (id === "note") {
         const v = view instanceof MergeView ? view.b : (view as EditorView);
@@ -1372,30 +1519,42 @@ async function review(token: number) {
         const target = task.dir;
         const msg = await ask("리뷰 메모", where, "");
         if (msg) {
-          notes.set(target, [
-            ...(notes.get(target) || []),
+          localStorage["notes:" + target] = JSON.stringify([
+            ...notes(target),
             where + "\n- " + msg,
           ]);
-          if (token === generation)
-            list.querySelector<HTMLElement>("[data-id=notes] span")!.innerText =
-              "메모 복사 · " + notes.get(target)!.length;
+          if (token === generation) {
+            const tool = list.querySelector<HTMLElement>("[data-id=notes]")!;
+            tool.querySelector("span")!.textContent = String(
+              notes(target).length,
+            );
+            if (!tool.nextElementSibling)
+              tool.insertAdjacentHTML(
+                "afterend",
+                btn("clearNotes", "", "X", "", "이 업무의 메모 모두 삭제"),
+              );
+          }
         }
       }
       if (id === "check") {
-        if (checked.has(key(c))) checked.delete(key(c));
-        else checked.set(key(c), visibleText);
+        markReviewed(c, right);
         return draw();
       }
       if (id === "next") {
         for (let j = 1; j <= rows.length; j++) {
           const n = (i + j) % rows.length;
-          if (!checked.has(key(rows[n]))) return show(n);
+          if (!checked(rows[n])) return show(n);
         }
         toast("검토 완료");
       }
     });
   }
   bind(contents, async (id) => {
+    if (id === "pendingOnly") {
+      pendingOnly = !pendingOnly;
+      sessionStorage[filterKey] = pendingOnly ? "1" : "0";
+      return draw();
+    }
     if (id === "snap") {
       await snapshot(r);
       if (
@@ -1406,9 +1565,20 @@ async function review(token: number) {
       }
       return;
     }
+    if (id === "clearNotes") {
+      const target = task.dir;
+      if (
+        notes(target).length &&
+        (await ask("업무 메모를 모두 삭제할까요?", short(task))) !== null
+      ) {
+        localStorage.removeItem("notes:" + target);
+        if (token === generation) return draw();
+      }
+      return;
+    }
     if (id === "notes") {
-      const entries = notes.get(task.dir);
-      return entries
+      const entries = notes(task.dir);
+      return entries.length
         ? copy(entries.join("\n\n"))
         : toast("작성한 메모가 없습니다");
     }
@@ -1419,6 +1589,33 @@ async function review(token: number) {
     gitAction(c.kind === "staged" ? "unstage" : "add", c.r, c.file);
   });
   await draw();
+}
+// Background edits should not reset the scroll position of an unrelated diff.
+function statusChanged(before: Status, after: Status, repo: Repo) {
+  if (
+    before.head !== after.head ||
+    before.branch !== after.branch ||
+    before.sync !== after.sync ||
+    before.error !== after.error ||
+    before.changes.length !== after.changes.length
+  )
+    return true;
+  const selected = localStorage["change" + repo.dir];
+  const snapshot =
+    localStorage[["base", repo.dir, after.branch].join("\n")] === "@review";
+  return before.changes.some((c, i) => {
+    const next = after.changes[i];
+    if (c.file !== next.file || c.kind !== next.kind || c.code !== next.code)
+      return true;
+    return (
+      c.stamp !== next.stamp &&
+      (repo.dir !== r?.dir ||
+        snapshot ||
+        selected === key(c) ||
+        checked(c) ||
+        checked(next))
+    );
+  });
 }
 let polling = false;
 async function poll() {
@@ -1434,30 +1631,17 @@ async function poll() {
   polling = true;
   const token = generation;
   try {
-    const before = JSON.stringify(state(r));
+    const before = state(r);
     await status(r);
     if (token !== generation) return;
-    if (before !== JSON.stringify(state(r))) {
+    if (statusChanged(before, state(r), r)) {
       chrome();
       if (mode === "changes" || mode === "overview")
-        return await go(task, r, mode);
-    }
-    if (
-      mode === "changes" &&
-      visibleChange &&
-      visibleChange.r.dir === r.dir &&
-      ["work", "staged"].includes(visibleChange.kind)
-    ) {
-      const updated = JSON.stringify(await pair(visibleChange));
-      if (token === generation && updated !== visibleText)
-        await go(task, r, mode);
+        return await go(task, r, mode, true);
     }
     if (opened) {
       const doc = opened;
-      const line = doc.editor.state.doc.lineAt(
-        doc.editor.state.selection.main.head,
-      ).number;
-      localStorage["line" + doc.dir + doc.file] = line;
+      rememberLine();
       const disk = await api(doc.dir, "read", { file: doc.file });
       if (opened === doc && disk !== doc.original && !dirty()) {
         doc.original = disk;
@@ -1473,17 +1657,34 @@ async function poll() {
 window.addEventListener("keydown", async (e) => {
   if (!e.metaKey || !r || document.querySelector("dialog[open]")) return;
   const k = e.key.toLowerCase();
+  if (!e.altKey && k === "b") {
+    e.preventDefault();
+    if (!e.repeat)
+      $(
+        e.shiftKey ? "#work .divider button" : "aside + .divider button",
+      )?.click();
+    return;
+  }
+  if (!e.altKey && !e.shiftKey && /^[1-5]$/.test(k)) {
+    e.preventDefault();
+    const target = modes[Number(k) - 1];
+    if (!e.repeat && mode !== target) await go(task, r, target);
+    return;
+  }
   if (k === "s") {
     e.preventDefault();
     save();
   }
   if (k === "k") {
     e.preventDefault();
+    foldTasks(false);
     input("#filter").select();
   }
   if (k === "p" || (k === "f" && e.shiftKey)) {
     e.preventDefault();
     if (mode !== "files") await go(task, r, "files");
+    if (mode !== "files") return;
+    $("#work .list[hidden] + .divider button")?.click();
     input(k === "p" ? "#find" : "#grep")?.select();
   }
   if (k === "j") {
@@ -1493,17 +1694,26 @@ window.addEventListener("keydown", async (e) => {
 });
 async function boot() {
   await getCurrentWindow().onCloseRequested(async (e) => {
+    rememberLine();
     if (dirty()) {
       e.preventDefault();
       if ((await ask("저장하지 않고 닫을까요?", opened!.file)) !== null)
         await getCurrentWindow().destroy();
     }
   });
-  await initShell();
+  await initShell(() => {
+    trimReviews();
+    reviewedText.clear();
+  });
   await scan();
   setInterval(poll, 4000);
   setInterval(() => {
-    if (!document.hidden) scan();
+    if (document.hidden) return;
+    const token = generation;
+    void scan().then(() => {
+      if (task && token === generation && mode !== "overview" && !allWorktrees)
+        void refreshOthers(task, token);
+    });
   }, 15000);
 }
 boot();

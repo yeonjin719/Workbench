@@ -32,6 +32,31 @@ setTimeout(async () => {
       throw Error("alias");
     await step("t0");
     ok("#nav [data-id=changes].active");
+    const shortcut = (key, shiftKey = false) =>
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key, metaKey: true, shiftKey }),
+      );
+    shortcut("b");
+    ok("aside[hidden]");
+    shortcut("k");
+    ok("aside:not([hidden])");
+    shortcut("b", true);
+    ok("#work .list[hidden]");
+    shortcut("b", true);
+    const width = find("#work .list").offsetWidth;
+    const grip = find("#work .divider button");
+    grip.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+    if (find("#work .list").offsetWidth <= width) throw Error("list width");
+    shortcut("1");
+    await wait();
+    ok("#nav [data-id=overview].active");
+    shortcut("2");
+    await wait();
+    if (find("#work .list").offsetWidth <= width) throw Error("width lost");
+    find("#work .divider button").dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Home" }),
+    );
+    if (find("#work .list").offsetWidth !== width) throw Error("width reset");
     await step("overview");
     await step("r1");
     ok("#nav [data-id=changes].active");
@@ -41,17 +66,25 @@ setTimeout(async () => {
     await step("r0");
     await step("r1");
     localStorage.lastt = "r";
+    window.hold = true;
     find("#refresh").click();
     await wait();
     ok("#tasks [data-id=r1].active .repoStatus.draft");
     ok("#tasks [data-id=r0] .repoStatus.open .prCheck");
     ok('.list [title="src/r2.ts"].active');
     ok("#tasks [data-id=r0] .reviewCount");
+    window.stamp = "outside";
+    window.hold = false;
+    window.resume();
+    await wait();
+    ok("#tasks [data-id=r0].unseen");
+    window.stamp = undefined;
     find("#base").value = "@all";
     find("#base").dispatchEvent(new Event("change"));
     await wait();
     ok('.list [title="src/r.ts"]');
     await step("r0");
+    if (find("#tasks [data-id=r0].unseen")) throw Error("unseen not cleared");
     if (find('.list [title="src/r2.ts"]')) throw Error("sticky aggregate");
     const remove = async (value) => {
       find("#tasks [data-id=r1]").dispatchEvent(
@@ -60,6 +93,13 @@ setTimeout(async () => {
       ok("#removeWorktree:not([hidden])");
       find("#removeWorktree").click();
       await wait();
+      ok("#ask[open] .removePreview .removeWarning");
+      if (
+        find(".removePath").textContent !== "r2" ||
+        find(".removePreview li:last-child").textContent !== "node_modules/" ||
+        !find(".removePreview dl").textContent.includes("abcdef12")
+      )
+        throw Error("remove preview");
       find("#ask[open] button[value=" + value + "]").click();
       await wait();
     };
@@ -73,6 +113,13 @@ setTimeout(async () => {
     await step("changes");
     ok('.list [title="src/committed.ts"].active');
     ok(".list [data-id=branchChanges].active");
+    await step("check");
+    window.updated = true;
+    await step("changes");
+    await step("since");
+    if (!find(".cm-merge-a").textContent.includes("last review"))
+      throw Error("prior git blob");
+    await step("since");
     ok(".cm-merge-a .cm-changedText");
     if (
       find(".list [data-id=stage]") ||
@@ -112,6 +159,34 @@ setTimeout(async () => {
     await step("localChanges");
     ok('.list [title="src/r.ts"]');
     ok('#changeRows .tree details [title="src/r.ts"].active');
+    await step("check");
+    await step("changes");
+    ok('[data-id=check][title="검토 취소"]');
+    await step("pendingOnly");
+    if (find('.list [title="src/r.ts"]')) throw Error("checked visible");
+    await step("pendingOnly");
+    find('.list [title="src/r.ts"]').click();
+    await wait();
+    window.stamp = "v2";
+    await step("changes");
+    ok(".recheck");
+    await step("since");
+    if (
+      !find(".cm-merge-a").textContent.includes("업무") ||
+      !find(".cm-merge-b").textContent.includes("revised code")
+    )
+      throw Error("since");
+    await step("since");
+    if (!find(".cm-merge-a").textContent.includes("old"))
+      throw Error("full diff");
+    await step("note");
+    find("#ask textarea").value = "todo";
+    find("#ask button[value=ok]").click();
+    await wait();
+    ok(".reviewTools [data-id=clearNotes]");
+    if (find(".reviewTools").scrollWidth > find(".reviewTools").clientWidth)
+      throw Error("review tools");
+    if (!localStorage["notes:t"].includes("todo")) throw Error("note");
     await step("history");
     ok("#paths .tree details details[open] button.active");
     find('#paths [data-id="1"]').closest("details").open = false;
@@ -127,8 +202,26 @@ setTimeout(async () => {
     ok(".cm-deletedText");
     await step("pr");
     ok("#threads button");
+    shortcut("b", true);
+    ok(".inbox[hidden]");
+    shortcut("b", true);
+    ok(".inbox:not([hidden])");
     ok(".hunk .added");
     ok(".message strong");
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: async (text) => {
+          window.brief = text;
+        },
+      },
+    });
+    await step("copyReviews");
+    if (
+      !window.brief.includes("src/test.ts:42") ||
+      !window.brief.includes("@reviewer") ||
+      window.brief.includes("수정 반영했습니다")
+    )
+      throw Error("brief");
     const checkTime = (selector, expected) => {
       if (find(selector)?.textContent !== expected)
         throw Error("KST " + selector + " " + find(selector)?.textContent);
@@ -246,7 +339,45 @@ setTimeout(async () => {
     await wait();
     if (window.developAction?.action !== "pushDevelop")
       throw Error("standalone action");
+    await step("overview");
+    const accept = async () => {
+      find("#ask button[value=ok]").click();
+      await wait();
+    };
+    window.pressure = 2;
+    await step("npm0");
+    await accept();
+    await accept();
+    if (window.starts || !find("#shells").textContent.includes("메모리 회복"))
+      throw Error("pressure wait");
+    await step("process");
+    await step("cancel1");
+    window.pressure = 1;
+    await step("dev0");
+    await accept();
+    await step("dev0");
+    await accept();
+    await step("process");
+    if (!find(".processGroup").textContent.includes("4 MB *:3010"))
+      throw Error("rss");
+    await step("devStop1");
+    await accept();
+    if (window.stopped.join() !== "1,2") throw Error("stop");
+    window.pressure = 4;
+    await step("npm0");
+    await accept();
+    await accept();
+    if (window.starts.length !== 2) throw Error("critical pressure");
+    window.pressure = 1;
+    await new Promise((resolve) => setTimeout(resolve, 4200));
+    if (window.starts.join() !== "dev,dev,ci")
+      throw Error("resume " + window.starts);
     await step("files");
+    shortcut("b", true);
+    ok("#work .list[hidden]");
+    shortcut("p");
+    ok("#work .list:not([hidden])");
+    if (document.activeElement !== find("#find")) throw Error("file search");
     ok('img[src="icons/css.svg"]');
     ok('img[src="icons/folder-src.svg"]');
     find("#results button").click();
@@ -264,10 +395,10 @@ setTimeout(async () => {
     await new Promise((r) => setTimeout(r, 100));
     if (!find(".cm-content").textContent.includes("#abcdef80"))
       throw Error("color " + find(".cm-content").textContent);
-    document.body.textContent =
-      "PASS myPR finder rename unresolvedCount historyThread expandResolved reviewTime fixedSwitch treeOnly sidebarStatus sidebarChanges branchChanges font worktreeSwitch remove reply resolved copy outsideDetails mergePreview swatches colorAlpha material history nextFile split inline review thread general description table checkbox";
+    document.body.appendChild(document.createElement("output")).textContent =
+      "PASS myPR panels shortcuts reviewTools since pendingOnly unseen copyReviews pressure process reviewRestore slowRepo finder rename unresolvedCount historyThread expandResolved reviewTime fixedSwitch treeOnly sidebarStatus sidebarChanges branchChanges font worktreeSwitch remove reply resolved copy outsideDetails mergePreview swatches colorAlpha material history nextFile split inline review thread general description table checkbox";
   } catch (e) {
-    document.body.textContent =
+    document.body.appendChild(document.createElement("output")).textContent =
       "FAILED " + e + " " + find("#toast").textContent;
   }
 }, 80);

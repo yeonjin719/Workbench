@@ -32,6 +32,7 @@ import {
   GitCommitHorizontal,
   Camera,
   ChevronDown,
+  TriangleAlert,
 } from "lucide";
 export const icons = {
   RefreshCw,
@@ -64,6 +65,7 @@ export const icons = {
   GitCommitHorizontal,
   Camera,
   ChevronDown,
+  TriangleAlert,
 };
 export const $ = (s: string) => document.querySelector<HTMLElement>(s)!;
 export const input = (s: string) =>
@@ -167,3 +169,69 @@ export const copy = async (s: string) => {
   await navigator.clipboard.writeText(s);
   toast("복사했습니다");
 };
+
+// Keep the handle outside the scrollable panel so it stays reachable when folded.
+export function divider(
+  panel: HTMLElement,
+  name: string,
+  label: string,
+  shortcut: string,
+) {
+  const handle = document.createElement("div");
+  handle.className = "divider";
+  const widthKey = "width:" + name,
+    foldKey = "fold:" + name;
+  const setWidth = (value: string) => {
+    panel.style.width = value;
+    if (value) localStorage[widthKey] = value;
+    else localStorage.removeItem(widthKey);
+  };
+  panel.style.width = localStorage[widthKey] || "";
+  handle.innerHTML = '<button type="button"></button>';
+  const button = handle.querySelector("button")!;
+  const fold = (hidden: boolean) => {
+    panel.hidden = hidden;
+    localStorage[foldKey] = hidden ? "1" : "0";
+    button.innerHTML = icon(hidden ? "ChevronRight" : "ChevronLeft");
+    button.title = label + (hidden ? " 펼치기" : " 접기") + " " + shortcut;
+    button.setAttribute("aria-label", button.title);
+    button.setAttribute("aria-expanded", String(!hidden));
+  };
+  fold(localStorage[foldKey] === "1");
+  button.onclick = () => fold(!panel.hidden);
+  button.onkeydown = (e) => {
+    if (e.key === "Home") {
+      setWidth("");
+      e.preventDefault();
+      return;
+    }
+    if (panel.hidden || !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+    e.preventDefault();
+    resize(panel.offsetWidth + (e.key === "ArrowLeft" ? -16 : 16));
+    setWidth(panel.style.width);
+  };
+  handle.title = "드래그 또는 ← →로 너비 조절 · 더블클릭 또는 Home으로 초기화";
+  function resize(px: number) {
+    panel.style.width = Math.round(Math.max(0, px)) + "px";
+    panel.style.width = panel.offsetWidth + "px";
+  }
+  handle.ondblclick = (e) => {
+    if (e.target === handle) setWidth("");
+  };
+  handle.onpointerdown = (e) => {
+    if (e.button !== 0 || e.target !== handle || panel.hidden) return;
+    e.preventDefault();
+    const start = e.clientX,
+      width = panel.offsetWidth;
+    handle.setPointerCapture(e.pointerId);
+    handle.classList.add("dragging");
+    handle.onpointermove = (event) => resize(width + event.clientX - start);
+    handle.onlostpointercapture = () => {
+      handle.onpointermove = null;
+      handle.classList.remove("dragging");
+      setWidth(panel.style.width);
+    };
+  };
+  panel.after(handle);
+  return fold;
+}
