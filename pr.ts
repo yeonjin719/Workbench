@@ -30,6 +30,7 @@ let current = "",
   branch = "";
 type Status = Pick<
   PR,
+  | "headRefName"
   | "number"
   | "state"
   | "isDraft"
@@ -38,15 +39,18 @@ type Status = Pick<
   | "unresolvedCount"
 >;
 const summaries = new Map<string, { pr?: Status; at: number }>();
-const visibleRows = new Map<string, HTMLElement>();
+const visibleRows = new Map<string, { row: HTMLElement; branch: string }>();
+const prKey = (repo: Repo, branch: string) =>
+  JSON.stringify([repo.dir, branch, repo.taskLinks]);
 let queue = Promise.resolve();
 function phase(p: Pick<PR, "state" | "isDraft">) {
   if (p.state !== "OPEN") return "";
   return p.isDraft ? "Draft" : "Open";
 }
 function paintStatus(id: string) {
-  const row = visibleRows.get(id);
-  if (!row) return;
+  const visible = visibleRows.get(id);
+  if (!visible) return;
+  const { row, branch } = visible;
   row.querySelector(".repoStatus")?.remove();
   row.querySelector(".reviewCount")?.remove();
   row.setAttribute("aria-label", row.title);
@@ -56,6 +60,9 @@ function paintStatus(id: string) {
   const badge = document.createElement("span");
   badge.className = "repoStatus " + (p.isDraft ? "draft" : "open");
   badge.title = "#" + p.number + " · " + phase(p) + " · " + text;
+  const linked = p.headRefName !== branch;
+  if (linked)
+    badge.title += " · TASK.md · " + p.headRefName + " (현재 " + branch + ")";
   if (p.unresolvedCount) {
     const count = document.createElement("span");
     count.className = "reviewCount";
@@ -69,7 +76,9 @@ function paintStatus(id: string) {
   badge.innerHTML =
     (color === "approved"
       ? '<span class="prCheck">' + icon("Check") + "</span>"
-      : "") + phase(p);
+      : "") +
+    (linked ? "#" + p.number + " " : "") +
+    phase(p);
   row.append(badge);
 }
 export function trimReviews() {
@@ -79,6 +88,7 @@ export function trimReviews() {
     if (p && summaries.get(id) === entry) {
       const {
         number,
+        headRefName,
         state,
         isDraft,
         reviewDecision,
@@ -89,6 +99,7 @@ export function trimReviews() {
         at: entry.at,
         pr: {
           number,
+          headRefName,
           state,
           isDraft,
           reviewDecision,
@@ -104,25 +115,26 @@ export function clearStatuses() {
   summaries.clear();
 }
 export function sidebarPRs(
-  rows: { row: HTMLElement; dir: string; branch: string; active: boolean }[],
+  rows: { row: HTMLElement; repo: Repo; branch: string; active: boolean }[],
 ) {
   visibleRows.clear();
-  for (const { row, dir, branch, active } of rows) {
+  for (const { row, repo, branch, active } of rows) {
     if (!row || !branch) continue;
-    const id = dir + "\n" + branch;
-    visibleRows.set(id, row);
+    const id = prKey(repo, branch);
+    visibleRows.set(id, { row, branch });
     paintStatus(id);
     if (active) continue;
     queue = queue.then(async () => {
       if (
-        visibleRows.get(id) !== row ||
+        visibleRows.get(id)?.row !== row ||
         pending.has(id) ||
         Date.now() - (summaries.get(id)?.at || 0) < 120000
       )
         return;
       const previous = summaries.get(id);
-      const data = await api<{ pr?: Status }>(dir, "prStatus", {
+      const data = await api<{ pr?: Status }>(repo.dir, "prStatus", {
         branch,
+        taskLinks: repo.taskLinks || "",
       }).catch(() => null);
       if (previous !== summaries.get(id) || pending.has(id)) return;
       summaries.set(id, { pr: data?.pr, at: Date.now() });
@@ -138,14 +150,14 @@ const label: Record<string, string> = {
   DISMISSED: "철회됨",
   PENDING: "작성 중",
 };
-export async function pullBase(dir: string, b: string) {
-  const id = dir + "\n" + b;
+export async function pullBase(repo: Repo, b: string) {
+  const id = prKey(repo, b);
   await pending.get(id);
   const pr = cache.get(id)?.pr;
-  return pr?.state === "OPEN" ? pr.baseRefName : "";
+  return pr?.state === "OPEN" && pr.headRefName === b ? pr.baseRefName : "";
 }
 export function selectPR(r: Repo, b: string) {
-  const id = r.dir + "\n" + b;
+  const id = prKey(r, b);
   repo = r;
   branch = b;
 
@@ -158,7 +170,10 @@ export function selectPR(r: Repo, b: string) {
 export async function refreshPR() {
   if (!branch || pending.has(current)) return;
   const id = current;
-  const req = api<{ pr: PR; head: string }>(repo.dir, "pr", { branch })
+  const req = api<{ pr: PR; head: string }>(repo.dir, "pr", {
+    branch,
+    taskLinks: repo.taskLinks || "",
+  })
     .then((data) => {
       cache.set(id, { ...data, at: Date.now() });
     })
@@ -472,6 +487,11 @@ export function render() {
     const details = badge.querySelector("button")!;
     details.dataset.short = p ? "#" + p.number : "PR";
     details.title = details.textContent + " · PR 및 리뷰 보기";
+    if (p && p.headRefName !== branch) {
+      details.title += " · TASK.md · " + p.headRefName;
+      details.dataset.short = "작업 #" + p.number;
+      details.querySelector("span")?.prepend("작업 ");
+    }
     bind(badge, (id) =>
       id === "open" && p ? open(p.url) : $("#nav [data-id=pr]").click(),
     );
@@ -536,9 +556,10 @@ function renderDetail(
     return;
   }
   const target = repo;
+  const linked = panel.id === "prview" && p.headRefName !== branch;
   async function addReviews(rows: Thread[]) {
     if (!target) return toast("먼저 작업 폴더를 선택하세요.");
-    if (panel.id === "mineDetail") {
+    if (panel.id === "mineDetail" || linked) {
       if (
         (await ask(
           "현재 작업 폴더의 Codex에 담을까요?",
@@ -548,7 +569,7 @@ function renderDetail(
         )) === null
       )
         return;
-      mine.close();
+      if (mine.open) mine.close();
     }
     draftCode(target.dir, reviewBrief(p!, rows, true));
   }
@@ -637,7 +658,12 @@ function renderDetail(
     esc(p.baseRefName) +
     "</code>" +
     counts(p.additions, p.deletions) +
-    (entry?.head && entry.head !== p.headRefOid
+    (linked
+      ? '<small class="warn">TASK.md 연결 · 현재 브랜치 ' +
+        esc(branch) +
+        "</small>"
+      : "") +
+    (!linked && entry?.head && entry.head !== p.headRefOid
       ? '<small class="warn">로컬 HEAD 다름</small>'
       : "") +
     '<span class="grow"></span>' +

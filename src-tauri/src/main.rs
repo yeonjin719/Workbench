@@ -60,6 +60,52 @@ fn create_task(base: &Path, name: &str) -> Result<PathBuf> {
 fn task_folder(dir: &Path) -> bool {
     dir.parent() == Some(root().as_path()) && dir.join("TASK.md").is_file()
 }
+fn task_links(notes: &str) -> String {
+    notes
+        .split("https://github.com/")
+        .skip(1)
+        .filter_map(|link| {
+            let (repo, rest) = link.split_once("/pull/")?;
+            if repo.split('/').count() != 2
+                || !repo
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_./".contains(&c))
+            {
+                return None;
+            }
+            let number = rest
+                .split(|c: char| !c.is_ascii_digit())
+                .next()?
+                .parse::<i32>()
+                .ok()?;
+            (number > 0).then(|| format!("{repo}/{number}"))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+fn task_pr(links: &str, remote: &str) -> Option<i32> {
+    let mut matches = links.split_whitespace().filter_map(|link| {
+        let (repo, number) = link.rsplit_once('/')?;
+        if !repo.eq_ignore_ascii_case(remote) {
+            return None;
+        }
+        number.parse::<i32>().ok().filter(|n| *n > 0)
+    });
+    let first = matches.next()?;
+    matches.all(|n| n == first).then_some(first)
+}
+fn select_pr(repo: &Value) -> Result<Value> {
+    let prs = repo["pullRequests"]["nodes"]
+        .as_array()
+        .ok_or("PR 목록 확인 실패")?;
+    Ok(prs
+        .iter()
+        .chain([&repo["taskPR"]])
+        .find(|p| p["state"] == "OPEN")
+        .or_else(|| prs.first())
+        .cloned()
+        .unwrap_or(Value::Null))
+}
 fn scan(base: &Path) -> Result<Value> {
     let mut tasks = vec![];
     for e in fs::read_dir(base).map_err(err)?.flatten() {
@@ -88,6 +134,8 @@ fn scan(base: &Path) -> Result<Value> {
         }
         folders.sort();
         candidates.extend(folders.into_iter().map(|p| (p, Value::Null)));
+        let notes = read(&task.join("TASK.md")).unwrap_or_default();
+        let links = task_links(&notes);
         let mut repos = vec![];
         for (p, name) in candidates {
             let Ok(dir) = p.canonicalize() else { continue };
@@ -101,9 +149,8 @@ fn scan(base: &Path) -> Result<Value> {
             let version = [".nvmrc", ".node-version"]
                 .iter()
                 .find_map(|v| read(&dir.join(v)).ok());
-            repos.push(json!({"dir":dir,"name":name.as_str().unwrap_or_else(||dir.file_name().unwrap().to_str().unwrap_or("?")),"linked":!dir.starts_with(&task),"installed":installed,"version":version}));
+            repos.push(json!({"taskLinks":links,"dir":dir,"name":name.as_str().unwrap_or_else(||dir.file_name().unwrap().to_str().unwrap_or("?")),"linked":!dir.starts_with(&task),"installed":installed,"version":version}));
         }
-        let notes = read(&task.join("TASK.md")).unwrap_or_default();
         tasks.push(json!({"dir":task,"title":notes.lines().next().unwrap_or("").trim_start_matches('#').trim(),"repos":repos}));
     }
     tasks.sort_by_key(|t| t["dir"].to_string());
@@ -538,6 +585,7 @@ fn op(d: &Path, a: &Value) -> Result<Value> {
             .iter()
             .find_map(|prefix| name.strip_prefix(prefix))
             .ok_or("GitHub origin이 필요합니다")?;
+            let linked = task_pr(s("taskLinks"), remote);
             let (owner, repo) = remote.split_once('/').ok_or("저장소 이름 확인 필요")?;
             let data = run(
                 d,
@@ -553,11 +601,15 @@ fn op(d: &Path, a: &Value) -> Result<Value> {
                     &format!("name={repo}"),
                     "-f",
                     &format!("head={head}"),
+                    "-F",
+                    &format!("number={}", linked.unwrap_or(1)),
+                    "-F",
+                    &format!("linked={}", linked.is_some()),
                     "-f",
                     &format!(
                         "query={}",
                         if action == "prStatus" {
-                            concat!(include_str!("pr.graphql"),"fragment Detail on PullRequest { number state isDraft reviewDecision latestReviews(last:50){nodes{state}} }")
+                            concat!(include_str!("pr.graphql"),"fragment Detail on PullRequest { number state headRefName isDraft reviewDecision latestReviews(last:50){nodes{state}} }")
                         } else {
                             concat!(include_str!("pr.graphql"), include_str!("detail.graphql"))
                         }
@@ -565,15 +617,7 @@ fn op(d: &Path, a: &Value) -> Result<Value> {
                 ],
             )?;
             let value: Value = serde_json::from_str(&data).map_err(err)?;
-            let prs = value["data"]["repository"]["pullRequests"]["nodes"]
-                .as_array()
-                .ok_or("PR 목록 확인 실패")?;
-            let mut pr = prs
-                .iter()
-                .find(|p| p["state"] == "OPEN")
-                .or_else(|| prs.first())
-                .cloned()
-                .unwrap_or(Value::Null);
+            let mut pr = select_pr(&value["data"]["repository"])?;
             if pr["state"] == "OPEN" {
                 let states = pr["threadStates"].take();
                 let nodes = if states["pageInfo"]["hasNextPage"] == true {
@@ -932,6 +976,23 @@ mod tests {
         assert!(create_task(&base, "새 업무").is_err());
         assert_eq!(read(&dir.join("TASK.md")).unwrap(), "기존 내용");
         fs::remove_dir_all(base).unwrap();
+    }
+    #[test]
+    fn linked_task_pr() {
+        let links = task_links(
+            "[PR](https://github.com/a/web/pull/38) https://github.com/a/mobile/pull/230/files",
+        );
+        assert_eq!(task_pr(&links, "A/Web"), Some(38));
+        assert_eq!(task_pr(&links, "a/mobile"), Some(230));
+        assert_eq!(task_pr(&links, "b/web"), None);
+        assert_eq!(task_pr(&(links + " a/web/39"), "a/web"), None);
+        let mut data = json!({"pullRequests":{"nodes":[{"state":"MERGED","number":1}]},"taskPR":{"state":"OPEN","number":38,"isDraft":true}});
+        assert_eq!(select_pr(&data).unwrap()["number"], 38);
+        data["pullRequests"]["nodes"][0]["state"] = json!("OPEN");
+        assert_eq!(select_pr(&data).unwrap()["number"], 1);
+        data["pullRequests"]["nodes"] = json!([]);
+        data["taskPR"]["state"] = json!("CLOSED");
+        assert!(select_pr(&data).unwrap().is_null());
     }
     #[test]
     fn task_git_and_safe_writes() {

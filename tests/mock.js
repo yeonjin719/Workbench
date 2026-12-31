@@ -183,7 +183,7 @@ export const invoke = async (cmd, args = {}) => {
             title: "업무",
             repos: [
               { dir: "r", name: "Astro" },
-              { dir: "r2", name: "Next" },
+              { dir: "r2", name: "Next", taskLinks: "demo/next/126" },
             ].filter((repo) => repo.dir !== window.removed),
           },
         ],
@@ -265,6 +265,8 @@ export const invoke = async (cmd, args = {}) => {
       pr: {
         ...testPR,
         state: "OPEN",
+        headRefName:
+          a.taskLinks === "demo/next/126" ? "feature/logo" : "feature",
         isDraft: a.dir === "r2",
         unresolvedCount: a.dir === "r2" ? 0 : 1,
         reviewDecision: a.dir === "r2" ? "REVIEW_REQUIRED" : "APPROVED",
@@ -281,6 +283,8 @@ export const invoke = async (cmd, args = {}) => {
         changedFiles: 1,
         additions: 4,
         deletions: 2,
+        headRefName:
+          a.taskLinks === "demo/next/126" ? "feature/logo" : "feature",
         isDraft: a.dir === "r2",
         unresolvedCount: a.dir === "r2" ? 0 : 1,
         reviewDecision: a.dir === "r2" ? "REVIEW_REQUIRED" : "APPROVED",

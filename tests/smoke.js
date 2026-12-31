@@ -13,6 +13,8 @@ setTimeout(async () => {
     const wait = () => new Promise((r) => setTimeout(r, 60));
     ok("#tasks [data-id=r0] .repoStatus.open .prCheck");
     ok("#tasks [data-id=r1] .repoStatus.draft");
+    if (!find("#tasks [data-id=r1] .repoStatus").title.includes("feature/logo"))
+      throw Error("linked task PR");
     ok('#tasks [data-id=r0] .reviewCount[title="미해결 코드 리뷰 1건"] svg');
     if (find("#tasks [data-id=r1] .reviewCount")) throw Error("resolved badge");
     if (find("#tasks [data-id=r1] .prCheck")) throw Error("false approval");
@@ -65,6 +67,8 @@ setTimeout(async () => {
       ok("#activity .done");
       find("#activity button").click();
     }
+    if (find("#chatAlerts") || document.body.innerText.includes("Codex 완료 ·"))
+      throw Error("unexpected in-app completion banner");
     if (window.notifications !== 1) throw Error("duplicate Codex notification");
     if (window.notificationId !== "abcdefgh")
       throw Error("session notification");
@@ -179,6 +183,8 @@ setTimeout(async () => {
     find("#refresh").click();
     await wait();
     ok("#tasks [data-id=r1].active .repoStatus.draft");
+    if (!find("#prbadge").textContent.includes("작업 #126"))
+      throw Error("active linked PR");
     ok("#tasks [data-id=r0] .repoStatus.open .prCheck");
     ok('.list [title="src/r2.ts"].active');
     ok("#tasks [data-id=r0] .reviewCount");
@@ -234,6 +240,23 @@ setTimeout(async () => {
       throw Error("prior git blob");
     await step("since");
     ok(".cm-merge-a .cm-changedText");
+    const diffGrip = find(".diffDivider");
+    const leftWidth = () => find(".cm-merge-a").offsetWidth;
+    const equalWidth = leftWidth();
+    // Synthetic pointer events have no native capture target.
+    diffGrip.setPointerCapture = () => {};
+    diffGrip.dispatchEvent(new PointerEvent("pointerdown", { clientX: 500 }));
+    diffGrip.dispatchEvent(new PointerEvent("pointermove", { clientX: -5000 }));
+    diffGrip.dispatchEvent(new PointerEvent("lostpointercapture"));
+    if (
+      leftWidth() >= equalWidth ||
+      leftWidth() === 0 ||
+      localStorage.diffSplitPercent !== "15"
+    )
+      throw Error("diff drag limit");
+    diffGrip.dispatchEvent(new KeyboardEvent("keydown", { key: "Home" }));
+    diffGrip.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+    if (leftWidth() <= equalWidth) throw Error("diff resize");
     if (
       find(".list [data-id=stage]") ||
       !find(".list p").innerText.includes("develop")
@@ -366,6 +389,10 @@ setTimeout(async () => {
     ok("#changeRows .statTotal .delta");
     await step("history");
     ok("#commits .gitGraph circle");
+    ok('.diffDivider[aria-valuenow="55"]');
+    find(".diffDivider").dispatchEvent(new MouseEvent("dblclick"));
+    if (Math.abs(leftWidth() - find(".cm-merge-b").offsetWidth) > 1)
+      throw Error("diff reset");
     if (find(".gitGraph").querySelectorAll("path").length !== 2)
       throw Error("merge lanes");
     ok("#totals .statBar");
@@ -380,6 +407,7 @@ setTimeout(async () => {
     ok('#paths .tree details [data-id="0"].active');
     if (find('#paths [data-id="1"]')) throw Error("tree filter");
     await step("layout");
+    if (find(".diffDivider")) throw Error("inline divider");
     ok(".cm-deletedText");
     find("#pathFilter").value = "";
     find("#pathFilter").dispatchEvent(new Event("input"));
@@ -824,6 +852,29 @@ setTimeout(async () => {
     );
     await wait();
     if (message.value !== "세션별 초안") throw Error("cycle tabs");
+    const activeLive = find("#chatTabs [aria-pressed=true]").dataset.key;
+    const activeProcess = window.chatStart.id;
+    find("#chatTabs [aria-pressed=true] + button").click();
+    await wait();
+    if (
+      [...document.querySelectorAll("#chatTabs [data-key]")].some(
+        (b) => b.dataset.key === activeLive,
+      )
+    )
+      throw Error("live tab still visible");
+    find("#chatList").click();
+    await wait();
+    const background = [...document.querySelectorAll("#chatChoices h4")].find(
+      (h) => h.textContent === "백그라운드 세션",
+    );
+    background.nextElementSibling.click();
+    await wait();
+    if (
+      find("#chatTabs [aria-pressed=true]").dataset.key !== activeLive ||
+      window.chatStart.id !== activeProcess ||
+      message.value !== "세션별 초안"
+    )
+      throw Error("restore live tab");
     find("#codex").click();
     await wait();
     find("#activity button").click();

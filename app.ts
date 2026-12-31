@@ -20,6 +20,7 @@ import {
   btn,
   copy,
   divider,
+  diffDivider,
   esc,
   icon,
   input,
@@ -152,7 +153,7 @@ function side() {
   sidebarPRs(
     (task?.repos || []).map((repo, i) => ({
       row: tasks.querySelector<HTMLElement>('[data-id="r' + i + '"]')!,
-      dir: repo.dir,
+      repo,
       branch: state(repo).branch,
       active: repo === r,
     })),
@@ -1428,6 +1429,8 @@ function drawDiff(
           }),
         ],
       });
+  if (view instanceof MergeView)
+    diffDivider(view.a.dom.parentElement!, view.b.dom.parentElement!);
 }
 type CommitFile = {
   file: string;
@@ -1727,6 +1730,7 @@ async function review(token: number) {
   panel();
   const list = $(".list");
   const dir = r.dir;
+  const targetRepo = r;
   const { branch, changes: local } = state(r);
   const storageKey = ["base", dir, branch].join("\n");
   const lastBase = storageKey + "\ncomparison";
@@ -1846,7 +1850,8 @@ async function review(token: number) {
       $(".tabs").innerText = "브랜치 변경 확인 중…";
       const automatic = picker.options[0];
       if (base === "@branch") automatic.text = "자동 · 기준 확인 중…";
-      const prBase = base === "@branch" ? await pullBase(dir, branch) : "";
+      const prBase =
+        base === "@branch" ? await pullBase(targetRepo, branch) : "";
       if (token !== generation || ticket !== seq) return;
       const range = await api<{
         start: string;

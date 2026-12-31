@@ -162,6 +162,7 @@ export function ask(
   });
 }
 export type Repo = {
+  taskLinks?: string;
   dir: string;
   name: string;
   linked: boolean;
@@ -231,24 +232,85 @@ export function divider(
   handle.ondblclick = (e) => {
     if (e.target === handle) setWidth("");
   };
-  handle.onpointerdown = (e) => {
-    if (e.button !== 0 || e.target !== handle || panel.hidden) return;
-    e.preventDefault();
-    const start = e.clientX,
-      width = panel.offsetWidth;
-    handle.setPointerCapture(e.pointerId);
-    handle.classList.add("dragging");
-    handle.onpointermove = (event) =>
-      resize(width + (event.clientX - start) * (right ? -1 : 1));
-    handle.onlostpointercapture = () => {
-      handle.onpointermove = null;
-      handle.classList.remove("dragging");
-      setWidth(panel.style.width);
-    };
-  };
+  dragDivider(
+    handle,
+    () => {
+      if (panel.hidden) return;
+      const width = panel.offsetWidth;
+      return (dx) => resize(width + dx * (right ? -1 : 1));
+    },
+    () => setWidth(panel.style.width),
+  );
   if (right) panel.before(handle);
   else panel.after(handle);
   return fold;
+}
+
+function dragDivider(
+  handle: HTMLElement,
+  start: () => ((dx: number) => void) | undefined,
+  save: () => void,
+) {
+  handle.onpointerdown = (e) => {
+    if (e.button !== 0 || e.target !== handle) return;
+    const move = start();
+    if (!move) return;
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    handle.classList.add("dragging");
+    handle.onpointermove = (event) => move(event.clientX - e.clientX);
+    handle.onlostpointercapture = () => {
+      handle.onpointermove = null;
+      handle.classList.remove("dragging");
+      save();
+    };
+  };
+}
+
+export function diffDivider(left: HTMLElement, right: HTMLElement) {
+  const handle = document.createElement("div");
+  handle.className = "divider diffDivider";
+  handle.tabIndex = 0;
+  handle.setAttribute("role", "separator");
+  handle.setAttribute("aria-label", "변경 전후 너비 조절");
+  handle.setAttribute("aria-orientation", "vertical");
+  handle.setAttribute("aria-valuemin", "15");
+  handle.setAttribute("aria-valuemax", "85");
+  handle.title =
+    "드래그 또는 ← →로 변경 전후 너비 조절 · 더블클릭 또는 Home으로 반반 보기";
+  left.after(handle);
+  const percent = () => Number(handle.getAttribute("aria-valuenow"));
+  function resize(value: number) {
+    const ratio = Math.max(15, Math.min(85, Math.round(value)));
+    left.style.flexGrow = String(ratio);
+    right.style.flexGrow = String(100 - ratio);
+    handle.setAttribute("aria-valuenow", String(ratio));
+  }
+  const save = () => {
+    localStorage.diffSplitPercent = percent();
+  };
+  resize(Number(localStorage.diffSplitPercent) || 50);
+  dragDivider(
+    handle,
+    () => {
+      const width = left.offsetWidth + right.offsetWidth;
+      const initial = percent();
+      return (dx) => resize(initial + (100 * dx) / width);
+    },
+    save,
+  );
+  handle.ondblclick = () => {
+    resize(50);
+    save();
+  };
+  handle.onkeydown = (e) => {
+    if (e.key === "Home") resize(50);
+    else if (e.key === "ArrowLeft") resize(percent() - 5);
+    else if (e.key === "ArrowRight") resize(percent() + 5);
+    else return;
+    e.preventDefault();
+    save();
+  };
 }
 
 export function images(parent: HTMLElement, ...sources: string[]) {

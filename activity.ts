@@ -70,18 +70,6 @@ const since = Date.now();
 let busy = false;
 let navigate: (s: ChatTarget) => void;
 function notify(s: Session) {
-  const button = document.createElement("button");
-  button.textContent =
-    "Codex 완료 · " +
-    basename(s.cwd) +
-    " · " +
-    (localStorage["chatName:" + s.id] || s.name || s.id.slice(-6));
-  button.onclick = () => {
-    button.remove();
-    navigate(s);
-  };
-  $("#chatAlerts").append(button);
-  setTimeout(() => button.remove(), 9000);
   return api("", "notifyDone", {
     id: s.id,
     folder: basename(s.cwd) + " · " + s.id.slice(-6),

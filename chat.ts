@@ -21,6 +21,7 @@ type History = {
 };
 type Live = Awaited<ReturnType<typeof startChat>> & {
   thread: string;
+  tab: ChatTarget;
   alias?: string;
   attachments: Attachment[];
   loading?: boolean;
@@ -121,6 +122,28 @@ function cycleChat(step: number) {
   const start = index < 0 && step < 0 ? 0 : index;
   navigate(items[(start + step + items.length) % items.length]);
 }
+function disposeFinished(key: string) {
+  const s = live.get(key);
+  if (!s?.done) return;
+  live.delete(key);
+  s.el.parentElement?.remove();
+  s.x.dispose();
+}
+function closeTab(key: string) {
+  const index = [...tabs.keys()].indexOf(key);
+  if (!tabs.delete(key)) return;
+  disposeFinished(key);
+  for (const [dir, id] of selected) {
+    if (id === key) selected.set(dir, "");
+  }
+  if (choice !== key) return renderTabs();
+  const remaining = [...tabs.values()];
+  const next = remaining[index] || remaining[index - 1];
+  choice = "";
+  recent = undefined;
+  display();
+  if (next) navigate(next);
+}
 function renderTabs() {
   const bar = $("#chatTabs");
   bar.replaceChildren();
@@ -139,26 +162,16 @@ function renderTabs() {
     updateTab(button, t);
     button.onclick = () => navigate(t);
     tab.append(button);
-    if (!live.has(t.id)) {
-      const close = document.createElement("button");
-      close.innerHTML = icon("X");
-      close.title = "탭 닫기";
-      close.setAttribute("aria-label", title(t) + " 탭 닫기");
-      close.onclick = () => {
-        const index = [...tabs.keys()].indexOf(t.id);
-        tabs.delete(t.id);
-        renderTabs();
-        if (choice !== t.id) return;
-        const remaining = [...tabs.values()];
-        const next = remaining[index] || remaining[index - 1];
-        if (next) navigate(next);
-        else {
-          choice = "";
-          display();
-        }
-      };
-      tab.append(close);
-    }
+    const close = document.createElement("button");
+    close.innerHTML = icon("X");
+    const session = live.get(t.id);
+    close.title =
+      session && !session.done
+        ? "탭 닫기 · Codex는 백그라운드에서 계속 실행"
+        : "탭 닫기";
+    close.setAttribute("aria-label", title(t) + " " + close.title);
+    close.onclick = () => closeTab(t.id);
+    tab.append(close);
     bar.append(tab);
   }
   bar
@@ -187,7 +200,7 @@ function needsInput(session: Live) {
 }
 export async function updateTabs(sessions: Activity[]) {
   await Promise.all(
-    [...live].map(async ([key, s]) => {
+    [...live.values()].map(async (s) => {
       if (s.done || s.thread || !sessions.some((t) => t.cwd === s.r.dir))
         return;
       const id = await invoke<string | null>("live_thread", { id: s.id }).catch(
@@ -196,8 +209,7 @@ export async function updateTabs(sessions: Activity[]) {
       if (!id || s.done) return;
       s.thread = id;
       const name = sessions.find((t) => t.id === id && t.cwd === s.r.dir)?.name;
-      const tab = tabs.get(key);
-      if (tab && name) tab.name = name;
+      if (name) s.tab.name = name;
     }),
   );
   activity = [...sessions];
@@ -266,6 +278,10 @@ function renderChoices() {
     }
   }
   group("열린 세션", [...tabs.values()]);
+  group(
+    "백그라운드 세션",
+    [...live.values()].map((s) => s.tab),
+  );
   group(
     "현재 폴더",
     threads.map((t) => ({ id: t.id, name: t.title, cwd: repo!.dir })),
@@ -402,7 +418,8 @@ function display() {
   const s = current();
   if (repo) selected.set(repo.dir, choice);
   const t = threads.find((t) => t.id === choice);
-  if (choice && !s)
+  if (s) tabs.set(choice, s.tab);
+  else if (choice)
     tabs.set(
       choice,
       recent?.id === choice
@@ -445,7 +462,7 @@ function display() {
   } else {
     log.textContent = choice
       ? "대화 불러오는 중…"
-      : "이 작업 폴더에 저장된 대화가 없습니다. 새 대화로 시작하세요.";
+      : "돋보기에서 대화를 다시 열거나 새 대화를 시작하세요.";
     void history();
   }
 }
@@ -465,8 +482,9 @@ async function refresh() {
   const previous = draftKey();
   const unassigned = !choice;
   choice =
-    last &&
-    (live.has(last) ||
+    last !== undefined &&
+    (last === "" ||
+      live.has(last) ||
       tabs.get(last)?.cwd === dir ||
       threads.some((t) => t.id === last) ||
       recent?.id === last)
@@ -775,10 +793,11 @@ async function launch(id: string) {
     const s = await startChat(target, container, id);
     const key = "live:" + s.id;
     s.el.title = id ? title : "새 대화 " + s.id;
-    live.set(key, Object.assign(s, { thread: id, attachments: [] }));
+    const tab = { id: key, cwd: target.dir, name: s.el.title };
+    live.set(key, Object.assign(s, { thread: id, tab, attachments: [] }));
     s.el.hidden = true;
     if (id) tabs.delete(id);
-    tabs.set(key, { id: key, cwd: target.dir, name: s.el.title });
+    tabs.set(key, tab);
     if (transfer && drafts.has(previous)) {
       drafts.set(JSON.stringify([target.dir, key]), drafts.get(previous)!);
       drafts.delete(previous);
@@ -786,6 +805,7 @@ async function launch(id: string) {
     selected.set(target.dir, key);
     renderTabs();
     s.el.addEventListener("finished", () => {
+      if (!tabs.has(key)) return disposeFinished(key);
       if (current() === s) display();
       else renderTabs();
     });
@@ -801,13 +821,7 @@ $("#newChat").onclick = () => launch("");
 $("#resumeChat").onclick = () => {
   const s = current();
   if (!s) return launch(choice);
-  if (s.done) {
-    tabs.delete(choice);
-    live.delete(choice);
-    s.el.parentElement?.remove();
-    s.x.dispose();
-    void refresh();
-  }
+  if (s.done) closeTab(choice);
 };
 
 $("#chatRefresh").onclick = refresh;

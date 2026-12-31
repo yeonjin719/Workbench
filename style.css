@@ -463,6 +463,20 @@ a {
   height: 100%;
   overflow: auto;
 }
+.cm-mergeViewEditors {
+  min-height: 100%;
+}
+.cm-mergeViewEditors .diffDivider {
+  flex-basis: 9px;
+  margin: 0;
+  background: var(--side);
+}
+.diffDivider::before {
+  background: var(--line);
+}
+.diffDivider:focus-visible::before {
+  background: var(--mint);
+}
 .cm-mergeViewEditors .cm-editor {
   height: auto;
 }
@@ -1963,24 +1977,6 @@ dialog label {
 #preferences label:has(input[type="checkbox"]) {
   display: block;
   margin-block: 10px;
-}
-#chatAlerts {
-  position: fixed;
-  right: 18px;
-  top: 16px;
-  z-index: 15;
-  display: grid;
-  gap: 6px;
-  max-width: 420px;
-}
-#chatAlerts button {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  background: #203833;
-  border-color: #417764;
-  color: var(--mint);
-  padding: 12px;
 }
 #chatPanel small {
   font-size: 12px;
