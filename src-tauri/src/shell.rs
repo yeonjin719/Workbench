@@ -4,6 +4,91 @@ struct Session {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     pid: u32,
+    attachments: Option<Vec<Attachment>>,
+}
+
+struct Attachment(PathBuf);
+impl Drop for Attachment {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn prepare_images(images: Vec<String>) -> Result<(Vec<Attachment>, String)> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::os::unix::fs::OpenOptionsExt;
+    if images.len() > 6 {
+        return Err("이미지는 6장까지 첨부할 수 있습니다.".into());
+    }
+    let mut files = Vec::new();
+    let mut paste = String::new();
+    let mut remaining = 20 * 1024 * 1024;
+    for data in images {
+        let (header, body) = data.split_once(',').ok_or("이미지 형식 오류")?;
+        if body.len() > 14_000_000 {
+            return Err("이미지 용량 초과".into());
+        }
+        let bytes = STANDARD.decode(body).map_err(err)?;
+        if bytes.len() > 10 * 1024 * 1024 || bytes.len() > remaining {
+            return Err("이미지 용량 초과".into());
+        }
+        remaining -= bytes.len();
+        let ext = match header {
+            "data:image/png;base64" if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => "png",
+            "data:image/jpeg;base64" if bytes.starts_with(b"\xff\xd8\xff") => "jpg",
+            "data:image/webp;base64"
+                if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") =>
+            {
+                "webp"
+            }
+            "data:image/gif;base64"
+                if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") =>
+            {
+                "gif"
+            }
+            _ => return Err("지원하지 않는 이미지 형식입니다.".into()),
+        };
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(err)?
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("workbench-{}-{nonce}.{ext}", std::process::id()));
+        let mut out = fs::File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(err)?;
+        files.push(Attachment(path.clone()));
+        out.write_all(&bytes).map_err(err)?;
+        let path = path
+            .to_str()
+            .filter(|p| !p.chars().any(char::is_control))
+            .ok_or("임시 경로 오류")?;
+        paste.push_str(&format!("\x1b[200~{path}\x1b[201~"));
+    }
+    Ok((files, paste))
+}
+pub fn cleanup(app: &tauri::AppHandle) {
+    if let Ok(mut sessions) = app.state::<Sessions>().0.lock() {
+        sessions.clear();
+    }
+}
+#[test]
+fn image_input_files() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let png = include_bytes!("../icons/icon.png");
+    let data = format!("data:image/png;base64,{}", STANDARD.encode(png));
+    assert!(prepare_images(vec![data.clone(); 7]).is_err());
+    assert!(prepare_images(vec!["data:image/png;base64,YQ==".into()]).is_err());
+    let (images, text) = prepare_images(vec![data.clone(), data]).unwrap();
+    assert_eq!(text.matches("\x1b[200~").count(), 2);
+    assert!(!text.contains('\r'));
+    let path = images[0].0.clone();
+    assert_eq!(fs::read(&path).unwrap(), png);
+    drop(images);
+    assert!(!path.exists());
 }
 #[derive(Default)]
 pub struct Sessions(Mutex<HashMap<u32, Session>>);
@@ -24,41 +109,72 @@ pub fn start(
     dir: PathBuf,
     job: String,
     node: String,
+    conversation: Option<String>,
 ) -> Result<u32> {
-    if !workspace.0.lock().unwrap().contains(&dir) || dir.canonicalize().ok().as_ref() != Some(&dir)
+    let folder_session = (job == "codex" || job.is_empty()) && task_folder(&dir);
+    if (!folder_session && !workspace.0.lock().unwrap().contains(&dir))
+        || dir.canonicalize().ok().as_ref() != Some(&dir)
     {
         return Err("경로가 변경되었습니다".into());
     }
-    let mut cmd = CommandBuilder::new("/bin/zsh");
-    cmd.cwd(&dir);
-    cmd.env("TERM", "xterm-256color");
-    cmd.arg(if job.is_empty() { "-l" } else { "-il" });
-    if !node.is_empty() {
-        if !node
-            .chars()
-            .all(|c| c.is_ascii_digit() || c == '.' || c == 'v')
-        {
-            return Err("Node 버전 번호를 확인하세요".into());
+    let cmd = if job == "codex" {
+        let mut cli = CommandBuilder::new(home().join(".local/bin/codex"));
+        cli.cwd(&dir);
+        cli.env("TERM", "xterm-256color");
+        cli.env(
+            "PATH",
+            format!(
+                "{}:/opt/homebrew/bin:/usr/local/bin:{}",
+                home().join(".local/bin").display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        );
+        cli.args([
+            "--sandbox",
+            "workspace-write",
+            "--ask-for-approval",
+            "on-request",
+            "--cd",
+        ]);
+        cli.arg(&dir);
+        if let Some(id) = conversation.filter(|s| !s.is_empty()) {
+            activity::transcript(&dir, &id)?;
+            cli.args(["resume", &id]);
         }
-        let bin = home()
-            .join(".nvm/versions/node")
-            .join(format!("v{}", node.trim_start_matches('v')))
-            .join("bin");
-        if !bin.join("node").is_file() {
-            return Err(format!("nvm에 {node} 버전이 없습니다"));
+        cli
+    } else {
+        let mut cmd = CommandBuilder::new("/bin/zsh");
+        cmd.cwd(&dir);
+        cmd.env("TERM", "xterm-256color");
+        cmd.arg(if job.is_empty() { "-l" } else { "-il" });
+        if !node.is_empty() {
+            if !node
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '.' || c == 'v')
+            {
+                return Err("Node 버전 번호를 확인하세요".into());
+            }
+            let bin = home()
+                .join(".nvm/versions/node")
+                .join(format!("v{}", node.trim_start_matches('v')))
+                .join("bin");
+            if !bin.join("node").is_file() {
+                return Err(format!("nvm에 {node} 버전이 없습니다"));
+            }
+            cmd.env("WORKBENCH_NODE", bin);
         }
-        cmd.env("WORKBENCH_NODE", bin);
-    }
-    let script = match job.as_str() {
-        "" => "exec /bin/zsh -i",
-        "stage" => "exec /usr/bin/git add -p",
-        "ci" => "exec npm ci",
-        "install" => "exec npm install",
-        "dev" => "exec npm run dev",
-        _ => return Err("명령 확인 필요".into()),
+        let script = match job.as_str() {
+            "" => "exec /bin/zsh -i",
+            "stage" => "exec /usr/bin/git add -p",
+            "ci" => "exec npm ci",
+            "install" => "exec npm install",
+            "dev" => "exec npm run dev",
+            _ => return Err("명령 확인 필요".into()),
+        };
+        cmd.arg("-c");
+        cmd.arg(format!("export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH; if [[ -n $WORKBENCH_NODE ]]; then export PATH=$WORKBENCH_NODE:$PATH; export NVM_BIN=$WORKBENCH_NODE; fi; {script}"));
+        cmd
     };
-    cmd.arg("-c");
-    cmd.arg(format!("export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH; if [[ -n $WORKBENCH_NODE ]]; then export PATH=$WORKBENCH_NODE:$PATH; export NVM_BIN=$WORKBENCH_NODE; fi; {script}"));
     let pair = portable_pty::native_pty_system()
         .openpty(size(24, 90))
         .map_err(err)?;
@@ -72,6 +188,7 @@ pub fn start(
             master: pair.master,
             writer,
             pid,
+            attachments: (job == "codex").then(Vec::new),
         },
     );
     thread::spawn(move || {
@@ -98,6 +215,28 @@ pub fn input(sessions: State<Sessions>, id: u32, text: String) -> Result<()> {
         .writer
         .write_all(text.as_bytes())
         .map_err(err)
+}
+
+#[tauri::command]
+pub async fn image_input(
+    sessions: State<'_, Sessions>,
+    id: u32,
+    text: String,
+    images: Vec<String>,
+) -> Result<()> {
+    let (files, mut paste) = tauri::async_runtime::spawn_blocking(move || prepare_images(images))
+        .await
+        .map_err(err)??;
+    let mut pool = sessions.0.lock().unwrap();
+    let session = pool.get_mut(&id).ok_or("세션 종료")?;
+    let attached = session
+        .attachments
+        .as_mut()
+        .ok_or("Codex 대화에서만 이미지를 첨부할 수 있습니다.")?;
+    paste.push_str(&text);
+    session.writer.write_all(paste.as_bytes()).map_err(err)?;
+    attached.extend(files);
+    Ok(())
 }
 #[tauri::command]
 pub fn resize(sessions: State<Sessions>, id: u32, rows: u16, cols: u16) -> Result<()> {

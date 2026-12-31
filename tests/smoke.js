@@ -1,4 +1,5 @@
 import "../app.ts";
+import { EditorView } from "@codemirror/view";
 const find = (s) => document.querySelector(s);
 const step = async (id) => {
   find('[data-id="' + id + '"]').click();
@@ -15,6 +16,52 @@ setTimeout(async () => {
     ok('#tasks [data-id=r0] .reviewCount[title="미해결 코드 리뷰 1건"] svg');
     if (find("#tasks [data-id=r1] .reviewCount")) throw Error("resolved badge");
     if (find("#tasks [data-id=r1] .prCheck")) throw Error("false approval");
+    find("#filter").value = "no-such-task";
+    find("#filter").dispatchEvent(new Event("input"));
+    await step("resetFilter");
+    ok("#tasks [data-id=r0]");
+    find("#settings").click();
+    ok("#preferences[open]");
+    const theme = find("#codeTheme");
+    const keyword = find(".codePreview .tok-keyword");
+    const colors = new Set();
+    for (const option of theme.options) {
+      theme.value = option.value;
+      theme.dispatchEvent(new Event("change"));
+      if (localStorage.codeTheme !== option.value) throw Error("theme storage");
+      colors.add(getComputedStyle(keyword).color);
+    }
+    if (colors.size !== 7) throw Error("theme colors");
+    find("#preferences button").click();
+    find("#codex").click();
+    await wait();
+    ok("#activity[open] .session .running");
+    find("#sessions button").click();
+    await wait();
+    ok("#chatPanel:not([hidden]) #chatLog .answer");
+    if (!find("#chatLog").textContent.includes("<b>reply</b>"))
+      throw Error("unsafe chat markup");
+    find("#renameChat").click();
+    find("#ask textarea").value = "작업 이름";
+    find("#ask [value=ok]").click();
+    await wait();
+    if (!find("#chatSelect").selectedOptions[0].text.includes("작업 이름"))
+      throw Error("rename chat");
+    find("#renameChat").click();
+    find("#ask textarea").value = "";
+    find("#ask [value=ok]").click();
+    await wait();
+    if (!find("#chatSelect").selectedOptions[0].text.includes("Test thread"))
+      throw Error("restore chat title");
+    find("#hideChat").click();
+    window.done = true;
+    for (let i = 0; i < 2; i++) {
+      find("#codex").click();
+      await wait();
+      ok("#activity .done");
+      find("#activity button").click();
+    }
+    if (window.notifications !== 1) throw Error("duplicate Codex notification");
     const folderMenu = () =>
       find("#tasks .task").dispatchEvent(
         new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
@@ -32,6 +79,7 @@ setTimeout(async () => {
       throw Error("alias");
     await step("t0");
     ok("#nav [data-id=changes].active");
+    ok("#changeRows .fileStat .statBar");
     const shortcut = (key, shiftKey = false) =>
       window.dispatchEvent(
         new KeyboardEvent("keydown", { key, metaKey: true, shiftKey }),
@@ -96,6 +144,10 @@ setTimeout(async () => {
       ok("#ask[open] .removePreview .removeWarning");
       if (
         find(".removePath").textContent !== "r2" ||
+        !find(".removePreview ul").textContent.includes(
+          "local.example.com-key.pem",
+        ) ||
+        find("#ask button.primary").textContent !== "모두 영구 삭제" ||
         find(".removePreview li:last-child").textContent !== "node_modules/" ||
         !find(".removePreview dl").textContent.includes("abcdef12")
       )
@@ -126,6 +178,26 @@ setTimeout(async () => {
       !find(".list p").innerText.includes("develop")
     )
       throw Error("branch target");
+    if (
+      find("#base").selectedOptions[0].text !== "자동 · origin/develop" ||
+      !find(".comparison").textContent.includes(
+        "PR 대상 · origin/develop → feature",
+      ) ||
+      find("#base").textContent.includes("fix/search")
+    )
+      throw Error("automatic comparison");
+    find("#base").value = "";
+    find("#base").dispatchEvent(new Event("change"));
+    const searchBranch = find('#ask[open] input[type="search"]');
+    searchBranch.value = "no-match";
+    searchBranch.dispatchEvent(new Event("input"));
+    ok("#ask [value=ok]:disabled");
+    searchBranch.value = "FIX/";
+    searchBranch.dispatchEvent(new Event("input"));
+    find("#ask [value=ok]").click();
+    await wait();
+    if (find("#base").value !== "origin/fix/search")
+      throw Error("branch search");
     find("#base").value = "main";
     find("#base").dispatchEvent(new Event("change"));
     await wait();
@@ -153,7 +225,10 @@ setTimeout(async () => {
     window.clean = false;
     window.restoreFixture = true;
     await step("changes");
+    find("[popovertarget=reviewMenu]").click();
+    ok("#reviewMenu:popover-open");
     await step("restoreAll");
+    if (find("#reviewMenu:popover-open")) throw Error("reviewMenu still open");
     const scope = () =>
       [...document.querySelectorAll(".restorePreview li code")]
         .map((c) => c.textContent)
@@ -227,7 +302,12 @@ setTimeout(async () => {
     if (find(".reviewTools").scrollWidth > find(".reviewTools").clientWidth)
       throw Error("review tools");
     if (!localStorage["notes:t"].includes("todo")) throw Error("note");
+    ok("#changeRows .statTotal .delta");
     await step("history");
+    ok("#commits .gitGraph circle");
+    if (find(".gitGraph").querySelectorAll("path").length !== 2)
+      throw Error("merge lanes");
+    ok("#totals .statBar");
     ok("#paths .tree details details[open] button.active");
     find('#paths [data-id="1"]').closest("details").open = false;
     ok(".cm-merge-a .cm-changedText");
@@ -240,7 +320,17 @@ setTimeout(async () => {
     if (find('#paths [data-id="1"]')) throw Error("tree filter");
     await step("layout");
     ok(".cm-deletedText");
+    find("#pathFilter").value = "";
+    find("#pathFilter").dispatchEvent(new Event("input"));
+    await wait();
+    find('#paths [data-id="2"]').click();
+    await wait();
+    ok(".imagePair figure+figure img");
     await step("pr");
+    await step("prFiles");
+    ok(".prStats .row .statBar");
+    find('#prTabs [data-id="open"]').click();
+    await wait();
     ok("#threads button");
     shortcut("b", true);
     ok(".inbox[hidden]");
@@ -269,6 +359,18 @@ setTimeout(async () => {
     checkTime(".vote time", "12-30 01:07");
     checkTime("#threads time", "12-30 00:05");
     checkTime("#detail .message time", "2026-12-30 00:05");
+    find("#detail .reviewToChat").click();
+    await wait();
+    const reviewDraft = find("#chatDraft textarea");
+    ok("#chatPanel:not([hidden]) #chatDraft:not([hidden])");
+    if (
+      !reviewDraft.value.includes("src/test.ts:42") ||
+      !reviewDraft.value.includes("+new") ||
+      reviewDraft.value.includes("수정 반영했습니다")
+    )
+      throw Error("one review draft");
+    find("#clearDraft").click();
+    find("#hideChat").click();
     const reply = find(".reply textarea");
     reply.value = "mock reply";
     reply.dispatchEvent(new Event("input"));
@@ -292,6 +394,51 @@ setTimeout(async () => {
     ok('#threads [data-id="0"] .threadStatus.pending');
     const resolved = '#threads [data-id="1"]';
     ok(resolved + " .threadStatus.resolved svg");
+    const pendingToggle = find(".pickPending");
+    pendingToggle.click();
+    ok('#threads input[value="0"]:checked');
+    ok('#threads input[value="1"]:not(:checked)');
+    find('#threads input[value="1"]').click();
+    pendingToggle.click();
+    ok('#threads input[value="0"]:not(:checked)');
+    ok('#threads input[value="1"]:checked');
+    find('#threads input[value="0"]').click();
+    if (!pendingToggle.checked) throw Error("pending selection sync");
+    find(".pickedReviews").click();
+    await wait();
+    if (
+      !reviewDraft.value.includes("선택한 리뷰 2건") ||
+      !reviewDraft.value.includes("수정 반영했습니다")
+    )
+      throw Error("review batch");
+    find("#clearDraft").click();
+    find("#hideChat").click();
+    const reviewTransfer = new DataTransfer();
+    const dragRow = find(resolved);
+    dragRow.dispatchEvent(
+      new DragEvent("dragstart", {
+        dataTransfer: reviewTransfer,
+        bubbles: true,
+      }),
+    );
+    await wait();
+    ok("#chatPanel.reviewTarget:not([hidden])");
+    find("#chatPanel").dispatchEvent(
+      new DragEvent("drop", {
+        dataTransfer: reviewTransfer,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    dragRow.dispatchEvent(new DragEvent("dragend", { bubbles: true }));
+    if (
+      !reviewDraft.value.includes("선택한 리뷰 2건") ||
+      !reviewDraft.value.includes("mock reply") ||
+      window.chatStart
+    )
+      throw Error("review drag");
+    find("#clearDraft").click();
+    find("#hideChat").click();
     find(resolved).click();
     ok("#detail .path .resolved");
     if (!find("#detail .path").textContent.includes("해결됨"))
@@ -312,6 +459,10 @@ setTimeout(async () => {
     ok("#detail .path .pending");
     find("#reviewSearch").value = "수정 반영";
     find("#reviewSearch").dispatchEvent(new Event("input"));
+    find(".pickPending").click();
+    if (!find(".pickedReviews").textContent.includes("선택 1건"))
+      throw Error("filtered pending");
+    ok('#threads input[value="1"]:not(:checked)');
     ok(group + "[open] .active");
     ok("#detail .path .resolved");
 
@@ -345,6 +496,35 @@ setTimeout(async () => {
       throw Error("wrong PR");
     await step("back");
     find("#myPRs header button[data-id=close]").click();
+    window.conflict = "preview";
+    find("[popovertarget=gitMenu]").click();
+    ok("#gitMenu:popover-open");
+    await step("develop");
+    if (find("#gitMenu:popover-open")) throw Error("gitMenu still open");
+    ok("#conflicts[open] .conflictMarker");
+    if (find('#conflicts [data-id="abort"]')) throw Error("preview abort");
+    find('#conflicts [data-id="path1"]').click();
+    await wait();
+    if (!find("#conflicts").textContent.includes("파일 없음"))
+      throw Error("deleted side");
+    find('#conflicts [data-id="prompt"]').click();
+    await wait();
+    if (!window.brief.includes("src/b.ts") || !window.brief.includes("feature"))
+      throw Error("conflict copy");
+    find('#conflicts [data-id="dismiss"]').click();
+    await wait();
+    window.conflict = "active";
+    await step("develop");
+    ok('#conflicts[open] [data-id="abort"]');
+    find('#conflicts [data-id="abort"]').click();
+    find("#ask button[value=cancel]").click();
+    await wait();
+    if (window.aborted) throw Error("abort too early");
+    find('#conflicts [data-id="abort"]').click();
+    find("#ask button[value=ok]").click();
+    await wait();
+    if (!window.aborted || find("#conflicts[open]")) throw Error("abort");
+    window.conflict = false;
     await step("develop");
     ok("#ask .mergePreview dl");
     for (const label of [
@@ -426,6 +606,149 @@ setTimeout(async () => {
       throw Error("swatches");
     if (!find(".cm-content").textContent.includes("#123456"))
       throw Error("hidden color");
+    const editor = EditorView.findFromDOM(find(".cm-content"));
+    const menuAtStart = () => {
+      const rect = editor.coordsAtPos(1);
+      find(".cm-content").dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: rect.left,
+          clientY: rect.top + 5,
+        }),
+      );
+    };
+    menuAtStart();
+    await step("blame");
+    if (!find("#ask[open]").textContent.includes("Test Author"))
+      throw Error("blame");
+    find("#ask button[value=cancel]").click();
+    editor.dispatch({ selection: { anchor: 0, head: 10 } });
+    menuAtStart();
+    await step("requestEdit");
+    find("#ask textarea").value = "색상 변경";
+    find("#ask button[value=ok]").click();
+    await wait();
+    if (
+      !window.brief.includes("style.css:1-1") ||
+      !window.brief.includes("색상 변경")
+    )
+      throw Error("edit request");
+    editor.dispatch({ selection: { anchor: 0, head: 10 } });
+    menuAtStart();
+    await step("draftEdit");
+    if (!find("#chatDraft textarea").value.includes("style.css:1-1"))
+      throw Error("code context");
+    find("#resumeChat").click();
+    await wait();
+    if (
+      window.chatStart?.conversation !== "abcdefgh" ||
+      window.chatStart.job !== "codex"
+    )
+      throw Error("resume");
+    ok("#chatLive:not([hidden]) .xterm");
+    find("#pasteDraft").click();
+    await wait();
+    if (
+      !window.chatText?.includes("style.css:1-1") ||
+      !window.chatText.endsWith("\x1b[201~")
+    )
+      throw Error("draft paste");
+    find("#newChat").click();
+    await wait();
+    if (window.chatStart.conversation !== "") throw Error("new chat");
+    const message = find("#chatDraft textarea");
+    if (document.activeElement !== message || !message.offsetHeight)
+      throw Error("chat focus");
+    const enter = (opts = {}) =>
+      message.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          cancelable: true,
+          ...opts,
+        }),
+      );
+    window.chatText = "";
+    message.value = "한글 입력\n확인해줘";
+    message.dispatchEvent(new Event("input"));
+    if (
+      !enter({ isComposing: true }) ||
+      !enter({ keyCode: 229 }) ||
+      !enter({ shiftKey: true }) ||
+      window.chatText
+    )
+      throw Error("IME early send");
+    enter();
+    await wait();
+    if (
+      window.chatText !== "\x1b[200~한글 입력\r확인해줘\x1b[201~\r" ||
+      message.value ||
+      !message.offsetHeight
+    )
+      throw Error("Korean chat submit");
+    async function waitForImages(count) {
+      const channel = new MessageChannel();
+      for (let n = 0; n < 1000; n++) {
+        if (document.querySelectorAll("#chatImages img").length === count)
+          return;
+        await new Promise((resolve) => {
+          channel.port1.onmessage = resolve;
+          channel.port2.postMessage(null);
+        });
+      }
+      throw Error(
+        "expected " +
+          count +
+          " images, got " +
+          document.querySelectorAll("#chatImages img").length +
+          " busy " +
+          find("#attachImages").disabled,
+      );
+    }
+    const transfer = new DataTransfer();
+    const gif = Uint8Array.from(
+      atob("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="),
+      (c) => c.charCodeAt(0),
+    );
+    transfer.items.add(new File([gif], "테스트.gif", { type: "image/gif" }));
+    message.dispatchEvent(
+      new ClipboardEvent("paste", {
+        clipboardData: transfer,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await waitForImages(1);
+    message.dispatchEvent(
+      new DragEvent("drop", {
+        dataTransfer: transfer,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await waitForImages(2);
+    const picker = find("#chatFiles");
+    picker.files = transfer.files;
+    picker.dispatchEvent(new Event("change"));
+    await waitForImages(3);
+    find("#chatImages button").click();
+    message.value = "이미지 확인";
+    message.dispatchEvent(new Event("input"));
+    enter();
+    await wait();
+    if (
+      window.chatImagesSent?.images.length !== 2 ||
+      !window.chatImagesSent.text.includes("이미지 확인") ||
+      find("#chatImages img")
+    )
+      throw Error("images and text");
+    window.listeners.ended({ payload: [window.chatStart.id, 0] });
+    await wait();
+    if (find("#resumeChat").textContent !== "탭 닫기") throw Error("chat end");
+    find("#resumeChat").click();
+    await wait();
+    shortcut("j", true);
+    ok("#chatPanel[hidden]");
     find(".swatch").click();
     const color = find("dialog[open] [type=color]");
     color.value = "#abcdef";
@@ -435,8 +758,65 @@ setTimeout(async () => {
     await new Promise((r) => setTimeout(r, 100));
     if (!find(".cm-content").textContent.includes("#abcdef80"))
       throw Error("color " + find(".cm-content").textContent);
+    shortcut("s");
+    await wait();
+    find("#createTask").click();
+    find("#ask textarea").value = "새 업무";
+    find("#ask [value=ok]").click();
+    await wait();
+    ok("#nav[hidden]");
+    ok("#chatPanel:not([hidden]) #chatSelect:empty");
+    find("#newChat").click();
+    await wait();
+    if (window.chatStart.dir !== "tasks/새 업무") throw Error("folder cwd");
+    const folderChatId = window.chatStart.id;
+    await step("folder1");
+    ok("#nav[hidden]");
+    find("#resumeChat").click();
+    await wait();
+    if (
+      window.chatStart.dir !== "t" ||
+      window.chatStart.conversation !== "abcdefgh"
+    )
+      throw Error("folder resume");
+    await step("r0");
+    ok("#nav:not([hidden]) [data-id=changes].active");
+    await step("t0");
+    ok("#chatLive:not([hidden]) .xterm");
+    find("#refresh").click();
+    await wait();
+    if (window.folderGit || find("#chatRepo").title !== "tasks/새 업무")
+      throw Error("folder refresh");
+    folderMenu();
+    await step("removeTask");
+    if (find("#ask[open]") || !find("#toast").textContent.includes("/exit"))
+      throw Error("active folder removed");
+    window.listeners.ended({ payload: [folderChatId, 0] });
+    window.withTree = true;
+    folderMenu();
+    await step("removeTask");
+    ok("#ask[open] .removeWarning");
+    if (!find("#ask").textContent.includes(".env"))
+      throw Error("ignored files missing");
+    find("#ask [value=cancel]").click();
+    await wait();
+    if (window.removedTask) throw Error("folder cancellation");
+    window.withTree = false;
+    window.onlyNewTask = true;
+    folderMenu();
+    await step("removeTask");
+    if (find("#ask .primary").textContent !== "휴지통으로 이동")
+      throw Error("folder trash");
+    find("#ask [value=ok]").click();
+    await wait();
+    if (
+      window.removedTask !== "tasks/새 업무" ||
+      find("#tasks .task") ||
+      !find("#newChat").disabled
+    )
+      throw Error("last task removal");
     document.body.appendChild(document.createElement("output")).textContent =
-      "PASS myPR restoreFile restoreAll panels shortcuts reviewTools since pendingOnly unseen copyReviews pressure process reviewRestore slowRepo finder rename unresolvedCount historyThread expandResolved reviewTime fixedSwitch treeOnly sidebarStatus sidebarChanges branchChanges font worktreeSwitch remove reply resolved copy outsideDetails mergePreview swatches colorAlpha material history nextFile split inline review thread general description table checkbox";
+      "PASS myPR taskRemoval folderChat pickPending reviewDraft reviewDrag attachments renameChat codexChat conflictPreview conflictAbort graph stats image blame editRequest codex restoreFile restoreAll panels shortcuts reviewTools since pendingOnly unseen copyReviews pressure process reviewRestore slowRepo finder rename unresolvedCount historyThread expandResolved reviewTime fixedSwitch treeOnly sidebarStatus sidebarChanges branchChanges font worktreeSwitch remove reply resolved copy outsideDetails mergePreview swatches colorAlpha material history nextFile split inline review thread general description table checkbox";
   } catch (e) {
     document.body.appendChild(document.createElement("output")).textContent =
       "FAILED " + e + " " + find("#toast").textContent;

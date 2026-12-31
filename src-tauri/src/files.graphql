@@ -1,0 +1,10 @@
+query($id:ID!, $endCursor:String) {
+  node(id:$id) {
+    ... on PullRequest {
+      files(first:100, after:$endCursor) {
+        pageInfo {hasNextPage endCursor}
+        nodes {path additions deletions}
+      }
+    }
+  }
+}

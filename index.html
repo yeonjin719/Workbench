@@ -10,6 +10,11 @@
       <header>
         <strong class="brand">W</strong><b>Workbench</b
         ><span class="grow"></span
+        ><button
+          id="createTask"
+          title="새 작업 폴더"
+          aria-label="새 작업 폴더"
+        ></button
         ><button id="refresh" title="새로고침"></button>
       </header>
       <div class="pad">
@@ -19,10 +24,16 @@
           aria-label="업무 찾기"
         />
       </div>
-      <button id="mine">내 PR</button>
+      <div class="quickLinks">
+        <button id="mine">내 PR</button
+        ><button id="codex" title="최근 Codex 작업과 실행 상태 보기">
+          Codex 현황
+        </button>
+      </div>
       <section id="tasks"></section>
       <footer>
-        CurrentTasks<span class="grow"></span><span id="count"></span>
+        <button id="settings" title="설정" aria-label="설정"></button
+        >CurrentTasks<span class="grow"></span><span id="count"></span>
       </footer>
     </aside>
     <main>
@@ -36,6 +47,107 @@
       </div>
       <footer id="status"></footer>
     </main>
+    <section id="chatPanel" aria-label="Codex 대화" hidden>
+      <header>
+        <strong>Codex</strong
+        ><small class="grow ellipsis" id="chatRepo"></small>
+        <button id="newChat">새 대화</button
+        ><button
+          id="hideChat"
+          aria-label="Codex 접기"
+          title="Codex 접기"
+        ></button>
+      </header>
+      <nav>
+        <select id="chatSelect" aria-label="대화 선택"></select
+        ><button
+          id="renameChat"
+          aria-label="대화 이름 변경"
+          title="Workbench 대화 이름 변경"
+        ></button>
+        <button
+          id="chatRefresh"
+          title="대화 새로고침"
+          aria-label="대화 새로고침"
+        ></button>
+      </nav>
+      <section id="chatLog" aria-label="대화 기록"></section>
+      <section id="chatLive" hidden></section>
+      <div id="chatActions">
+        <small class="grow" role="status"></small
+        ><button class="primary" id="resumeChat" hidden>이어가기</button>
+      </div>
+      <div id="chatDraft" hidden>
+        <input
+          id="chatFiles"
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          multiple
+          hidden
+        />
+        <div id="chatImages" aria-label="첨부 이미지" hidden></div>
+        <textarea
+          aria-label="Codex 메시지"
+          placeholder="Codex에 메시지 보내기"
+          rows="3"
+          spellcheck="false"
+          autocorrect="off"
+          autocapitalize="off"
+        ></textarea>
+        <div class="row">
+          <button
+            id="attachImages"
+            aria-label="이미지 첨부"
+            title="이미지 첨부 · ⌘V 또는 드래그"
+          ></button>
+          <small class="grow">Enter 전송 · ⇧Enter 줄바꿈</small>
+          <button id="clearDraft">지우기</button>
+          <button id="pasteDraft" title="전송하지 않고 CLI 입력창에 넣기">
+            넣기
+          </button>
+          <button class="primary" id="sendDraft">전송</button>
+        </div>
+      </div>
+    </section>
+    <dialog id="activity" aria-label="Codex 작업 현황">
+      <form method="dialog">
+        <div class="row">
+          <h3 class="grow">Codex 작업 현황</h3>
+          <button>닫기</button>
+        </div>
+        <p class="muted">최근 로컬 세션 20개 · 마지막으로 확인한 상태</p>
+        <section id="sessions"></section>
+      </form>
+    </dialog>
+    <dialog id="preferences" aria-labelledby="settingsTitle">
+      <form method="dialog">
+        <h3 id="settingsTitle">설정</h3>
+        <label
+          >코드 색상
+          <select id="codeTheme">
+            <option value="default">Workbench 기본</option>
+            <option value="github">GitHub Dark Dimmed</option>
+            <option value="vscode">VS Code Dark+</option>
+            <option value="tokyo">Tokyo Night</option>
+            <option value="mocha">Catppuccin Mocha</option>
+            <option value="nord">Nord</option>
+            <option value="gruvbox">Gruvbox Dark</option>
+          </select>
+        </label>
+        <pre
+          class="codePreview"
+        ><span class="tok-comment">// 코드 미리보기</span>
+<span class="tok-keyword">const</span> <span class="tok-variableName">task</span> = {
+  <span class="tok-propertyName">title</span>: <span class="tok-string">"Workbench"</span>,
+  <span class="tok-propertyName">changes</span>: <span class="tok-number">3</span>
+}</pre>
+        <label
+          ><input type="checkbox" id="notifyDone" /> Codex 작업 완료 시 macOS
+          알림</label
+        >
+        <nav><button class="primary">닫기</button></nav>
+      </form>
+    </dialog>
     <dialog id="myPRs"></dialog>
     <dialog id="ask">
       <form method="dialog">

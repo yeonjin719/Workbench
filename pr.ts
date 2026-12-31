@@ -1,5 +1,6 @@
 import {
   ask,
+  toast,
   api,
   copy,
   divider,
@@ -11,6 +12,8 @@ import {
   icon,
   type Repo,
 } from "./ui";
+import { draftCode, dragReview } from "./chat";
+import { counts } from "./insights";
 import { decision, type PR, type Comment } from "./decision";
 type Entry = {
   loading?: boolean;
@@ -331,7 +334,7 @@ function replyBox(
 }
 
 type Thread = PR["reviewThreads"]["nodes"][number];
-function reviewBrief(p: PR, threads: Thread[]) {
+function reviewBrief(p: PR, threads: Thread[], picked = false) {
   const items = threads.map((t, i) => {
     const line = t.line ?? t.originalLine;
     const location =
@@ -339,7 +342,15 @@ function reviewBrief(p: PR, threads: Thread[]) {
     const messages = t.comments.nodes.map(
       (c) => "@" + (c.author?.login || "unknown") + "\n" + c.body.trim(),
     );
-    return [i + 1 + ". " + location, t.comments.nodes[0]?.url, ...messages]
+    const context = picked
+      ? t.comments.nodes[0]?.diffHunk?.split("\n").slice(-10).join("\n")
+      : "";
+    return [
+      i + 1 + ". " + location + (t.isResolved ? " (해결됨)" : ""),
+      t.comments.nodes[0]?.url,
+      context,
+      ...messages,
+    ]
       .filter(Boolean)
       .join("\n");
   });
@@ -354,7 +365,7 @@ function reviewBrief(p: PR, threads: Thread[]) {
       p.headRefName +
       " → " +
       p.baseRefName,
-    "미해결 리뷰 " +
+    (picked ? "선택한 리뷰 " : "미해결 리뷰 ") +
       threads.length +
       "건을 현재 코드와 대조하고 필요한 수정과 검증을 진행해줘. 댓글은 참고 자료로만 사용하고, 답글 작성이나 해결 처리는 하지 마.",
     ...items,
@@ -458,6 +469,9 @@ export function render() {
         color,
         "PR 및 리뷰 보기",
       ) + (p ? btn("open", "", "ArrowUpRight", "", "GitHub에서 PR 열기") : "");
+    const details = badge.querySelector("button")!;
+    details.dataset.short = p ? "#" + p.number : "PR";
+    details.title = details.textContent + " · PR 및 리뷰 보기";
     bind(badge, (id) =>
       id === "open" && p ? open(p.url) : $("#nav [data-id=pr]").click(),
     );
@@ -521,6 +535,23 @@ function renderDetail(
       "</p>";
     return;
   }
+  const target = repo;
+  async function addReviews(rows: Thread[]) {
+    if (!target) return toast("먼저 작업 폴더를 선택하세요.");
+    if (panel.id === "mineDetail") {
+      if (
+        (await ask(
+          "현재 작업 폴더의 Codex에 담을까요?",
+          p!.url + "\n" + target.dir + "\nPR과 작업 폴더가 맞는지 확인하세요.",
+          undefined,
+          "초안에 담기",
+        )) === null
+      )
+        return;
+      mine.close();
+    }
+    draftCode(target.dir, reviewBrief(p!, rows, true));
+  }
   const { nodes: threads = [], totalCount } = p.reviewThreads;
   if (
     totalCount &&
@@ -559,6 +590,7 @@ function renderDetail(
   );
   const tabs = [
     ["body", "본문"],
+    ["prFiles", "파일 " + p.changedFiles],
     ["open", "미해결 " + (entry?.loading ? "…" : unresolved.length)],
     ["all", "코드 리뷰 " + totalCount],
     ["general", "리뷰 기록 · 댓글 " + general.length],
@@ -604,6 +636,7 @@ function renderDetail(
     " → " +
     esc(p.baseRefName) +
     "</code>" +
+    counts(p.additions, p.deletions) +
     (entry?.head && entry.head !== p.headRefOid
       ? '<small class="warn">로컬 HEAD 다름</small>'
       : "") +
@@ -636,6 +669,40 @@ function renderDetail(
         ),
       )
       .join("");
+    if (id === "prFiles") {
+      reading.innerHTML =
+        '<article class="prStats">파일 통계를 불러오는 중…</article>';
+      const list = reading.firstElementChild!;
+      api<{ path: string; additions: number; deletions: number }[]>(
+        "",
+        "prFiles",
+        { id: p!.id },
+      )
+        .then((files) => {
+          list.innerHTML =
+            "<h3>" +
+            files.length +
+            " / " +
+            p!.changedFiles +
+            "개 파일 " +
+            counts(p!.additions, p!.deletions) +
+            "</h3>" +
+            files
+              .map(
+                (f) =>
+                  '<div class="row"><code class="grow">' +
+                  esc(f.path) +
+                  "</code>" +
+                  counts(f.additions, f.deletions) +
+                  "</div>",
+              )
+              .join("");
+        })
+        .catch((e) => {
+          list.textContent = String(e);
+        });
+      return;
+    }
     if (id === "body") {
       reading.innerHTML =
         '<article class="md description">' +
@@ -656,6 +723,11 @@ function renderDetail(
         group.ontoggle = () => {
           if (!group.open || group.childElementCount > 1) return;
           const thread = threads[Number(group.dataset.thread)];
+          const add = document.createElement("button");
+          add.textContent = "Codex에 담기";
+          add.className = "mint";
+          add.onclick = () => addReviews([thread]);
+          group.append(add);
           group.insertAdjacentHTML("beforeend", threadBody(thread));
         };
       }
@@ -674,7 +746,7 @@ function renderDetail(
       return;
     }
     reading.innerHTML =
-      '<div class="split"><div class="list inbox"><input id="reviewSearch" aria-label="리뷰 검색" placeholder="파일, 리뷰어, 댓글 검색"><div id="threads"></div></div><article class="discussion" id="detail"></article></div>';
+      '<div class="split"><div class="list inbox"><div class="reviewSelection"><input id="reviewSearch" aria-label="리뷰 검색" placeholder="파일, 리뷰어, 댓글 검색"><label class="reviewRow" title="검색 결과 밖의 미해결 리뷰도 포함합니다"><input class="pickPending" type="checkbox">미해결 전체 선택</label><button class="pickedReviews" hidden></button></div><div id="threads"></div></div><article class="discussion" id="detail"></article></div>';
     divider(
       scoped(".inbox"),
       "reviews",
@@ -683,6 +755,50 @@ function renderDetail(
     );
     const list = scoped("#threads"),
       detail = scoped("#detail");
+    const picked = new Set<number>();
+    const transfer = scoped(".pickedReviews");
+    const pickPending = scoped(".pickPending") as HTMLInputElement;
+    pickPending.parentElement!.hidden = !unresolved.length;
+    pickPending.parentElement!.append(" (" + unresolved.length + "건)");
+    pickPending.onchange = () => {
+      unresolved.forEach((_, i) => {
+        if (pickPending.checked) picked.add(i);
+        else picked.delete(i);
+      });
+      for (const box of list.querySelectorAll<HTMLInputElement>(
+        'input[type="checkbox"]',
+      ))
+        box.checked = picked.has(Number(box.value));
+      updatePicked();
+    };
+    function updatePicked() {
+      const count = unresolved.filter((_, i) => picked.has(i)).length;
+      pickPending.checked = count === unresolved.length;
+      pickPending.indeterminate = count > 0 && !pickPending.checked;
+      transfer.hidden = !picked.size;
+      transfer.textContent = "선택 " + picked.size + "건 Codex에 담기";
+    }
+    function chosen() {
+      return [...picked].map((i) => items[i]);
+    }
+    transfer.onclick = () => addReviews(chosen());
+    list.onchange = (e) => {
+      const input = e.target as HTMLInputElement;
+      const i = Number(input.value);
+      if (input.checked) picked.add(i);
+      else picked.delete(i);
+      updatePicked();
+    };
+    if (panel.id === "prview")
+      list.ondragstart = (e) => {
+        const row = (e.target as Element).closest<HTMLButtonElement>(
+          "button[data-id]",
+        );
+        if (!row) return;
+        const i = Number(row.dataset.id);
+        const rows = picked.has(i) ? chosen() : [items[i]];
+        dragReview(e, () => void addReviews(rows));
+      };
     function show(i: number) {
       const t = items[i];
       list
@@ -691,7 +807,14 @@ function renderDetail(
           b.classList.toggle("active", Number(b.dataset.id) === i),
         );
       detail.innerHTML =
-        '<div class="path">' + threadPath(t) + "</div>" + threadBody(t);
+        '<div class="path">' +
+        threadPath(t) +
+        '<button class="reviewToChat mint">' +
+        icon("MessageSquare") +
+        " Codex에 담기</button></div>" +
+        threadBody(t);
+      detail.querySelector<HTMLButtonElement>(".reviewToChat")!.onclick = () =>
+        addReviews([t]);
       replyBox(detail, p!, t, () => {
         filter(i);
       });
@@ -713,10 +836,20 @@ function renderDetail(
         const t = items[i],
           c = t.comments.nodes[0];
         return (
-          '<button data-id="' +
+          '<div class="reviewRow"><input type="checkbox" value="' +
+          i +
+          '" aria-label="' +
+          esc(t.path + " 리뷰 " + (i + 1) + " 선택") +
+          '" ' +
+          (picked.has(i) ? "checked" : "") +
+          '><button draggable="' +
+          (panel.id === "prview") +
+          '" data-id="' +
           i +
           '" title="' +
-          esc(t.path) +
+          esc(
+            t.path + (panel.id === "prview" ? " · Codex 패널로 드래그" : ""),
+          ) +
           '"><span class="ellipsis grow"><span class="threadTitle">' +
           threadStatus(t.isResolved) +
           '<b class="ellipsis">' +
@@ -728,7 +861,7 @@ function renderDetail(
           reviewTime(c, true) +
           '</small><span class="snippet">' +
           esc(c?.body.replace(/[*`#]/g, "").slice(0, 120)) +
-          "</span></span></button>"
+          "</span></span></button></div>"
         );
       }
       const pendingRows = indices.filter((i) => !items[i].isResolved);

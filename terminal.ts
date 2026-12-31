@@ -13,13 +13,20 @@ type Session = {
   done: boolean;
 };
 const sessions = new Map<number, Session>();
+const chats = new Map<number, Session>();
 const queue: { r: Repo; job: string; ticket: number }[] = [];
 let paused = false,
   checking = false,
   ticket = 0;
-export const inUse = (dir: string) =>
-  queue.some((q) => q.r.dir === dir) ||
-  [...sessions.values()].some((s) => !s.done && s.r.dir === dir);
+export function inUse(dir: string) {
+  const inside = (r: Repo) => r.dir === dir || r.dir.startsWith(dir + "/");
+  return (
+    queue.some((q) => inside(q.r)) ||
+    [...sessions.values(), ...chats.values()].some(
+      (s) => !s.done && inside(s.r),
+    )
+  );
+}
 let seq = 0,
   selected = 0,
   active: Repo | undefined,
@@ -101,10 +108,24 @@ export function switchShell(r?: Repo) {
   );
 }
 export async function start(r: Repo, job = "", background = false) {
+  await connect(r, job, background, screen);
+}
+export function startChat(r: Repo, parent: HTMLElement, conversation: string) {
+  return connect(r, "codex", false, parent, conversation);
+}
+async function connect(
+  r: Repo,
+  job: string,
+  background: boolean,
+  parent: HTMLElement,
+  conversation?: string,
+) {
+  const chat = job === "codex";
+  const pool = chat ? chats : sessions;
   const id = ++seq,
     el = document.createElement("div");
   el.className = "terminal";
-  screen.append(el);
+  parent.append(el);
   const x = new Terminal({
     scrollback: 1500,
     fontFamily: "Menlo, monospace",
@@ -115,10 +136,11 @@ export async function start(r: Repo, job = "", background = false) {
   const fitAddon = new FitAddon();
   x.loadAddon(fitAddon);
   const s = { id, r, x, job, el, fit: fitAddon, done: false };
-  sessions.set(id, s);
+  pool.set(id, s);
   el.hidden = background;
   x.open(el);
-  if (background) draw();
+  if (chat) fitAddon.fit();
+  else if (background) draw();
   else show(id);
   x.onData((text) => {
     if (!s.done) invoke("input", { id, text });
@@ -131,14 +153,17 @@ export async function start(r: Repo, job = "", background = false) {
       dir: r.dir,
       job,
       node: r.version?.trim() || "",
+      conversation: conversation ?? null,
     });
-    fit();
+    if (!chat) fit();
     await resize();
-    if (id === selected) x.focus();
+    if (id === selected || (chat && el.offsetWidth)) x.focus();
+    return s;
   } catch (e) {
-    sessions.delete(id);
+    pool.delete(id);
     el.remove();
     x.dispose();
+    if (chat) throw e;
     if (selected === id) show(0);
     else draw();
     throw e;
@@ -351,14 +376,18 @@ bind(bar, (id) => {
 export async function initShell(onPressure: () => void) {
   await listen<[number, number[]]>("output", (e) => {
     const [id, data] = e.payload;
-    sessions.get(id)?.x.write(Uint8Array.from(data));
+    (chats.get(id) ?? sessions.get(id))?.x.write(Uint8Array.from(data));
   });
   await listen<[number, number]>("ended", (e) => {
     const [id, code] = e.payload;
-    const s = sessions.get(id);
+    const s = chats.get(id) ?? sessions.get(id);
     if (!s) return;
     s.done = true;
     s.x.writeln("\r\n[종료 " + code + "]");
+    if (chats.delete(id)) {
+      s.el.dispatchEvent(new Event("finished"));
+      return;
+    }
     draw();
     if (["ci", "install"].includes(s.job)) {
       busy = false;

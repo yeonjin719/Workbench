@@ -6,6 +6,7 @@
     "windows": [
       {
         "title": "Workbench",
+        "dragDropEnabled": false,
         "width": 1380,
         "height": 880,
         "minWidth": 960,

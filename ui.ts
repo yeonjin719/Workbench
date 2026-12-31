@@ -2,6 +2,9 @@ import { fileIcon } from "./material";
 import { invoke } from "@tauri-apps/api/core";
 import {
   createElement,
+  Paperclip,
+  Pencil,
+  Settings,
   RefreshCw,
   Folder,
   FolderOpen,
@@ -36,6 +39,9 @@ import {
   Undo2,
 } from "lucide";
 export const icons = {
+  Paperclip,
+  Pencil,
+  Settings,
   RefreshCw,
   Folder,
   FolderOpen,
@@ -178,6 +184,7 @@ export function divider(
   name: string,
   label: string,
   shortcut: string,
+  right = false,
 ) {
   const handle = document.createElement("div");
   handle.className = "divider";
@@ -194,12 +201,12 @@ export function divider(
   const fold = (hidden: boolean) => {
     panel.hidden = hidden;
     localStorage[foldKey] = hidden ? "1" : "0";
-    button.innerHTML = icon(hidden ? "ChevronRight" : "ChevronLeft");
+    button.innerHTML = icon(hidden !== right ? "ChevronRight" : "ChevronLeft");
     button.title = label + (hidden ? " 펼치기" : " 접기") + " " + shortcut;
     button.setAttribute("aria-label", button.title);
     button.setAttribute("aria-expanded", String(!hidden));
   };
-  fold(localStorage[foldKey] === "1");
+  fold((localStorage[foldKey] ?? (panel.hidden ? "1" : "0")) === "1");
   button.onclick = () => fold(!panel.hidden);
   button.onkeydown = (e) => {
     if (e.key === "Home") {
@@ -209,7 +216,7 @@ export function divider(
     }
     if (panel.hidden || !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
     e.preventDefault();
-    resize(panel.offsetWidth + (e.key === "ArrowLeft" ? -16 : 16));
+    resize(panel.offsetWidth + ((e.key === "ArrowLeft") !== right ? -16 : 16));
     setWidth(panel.style.width);
   };
   handle.title = "드래그 또는 ← →로 너비 조절 · 더블클릭 또는 Home으로 초기화";
@@ -227,13 +234,15 @@ export function divider(
       width = panel.offsetWidth;
     handle.setPointerCapture(e.pointerId);
     handle.classList.add("dragging");
-    handle.onpointermove = (event) => resize(width + event.clientX - start);
+    handle.onpointermove = (event) =>
+      resize(width + (event.clientX - start) * (right ? -1 : 1));
     handle.onlostpointercapture = () => {
       handle.onpointermove = null;
       handle.classList.remove("dragging");
       setWidth(panel.style.width);
     };
   };
-  panel.after(handle);
+  if (right) panel.before(handle);
+  else panel.after(handle);
   return fold;
 }
