@@ -3,6 +3,16 @@ on:
   push:
     tags: ['v*.*.*']
 
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag (vX.Y.Z)
+        required: true
+        type: string
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
 permissions:
   contents: write
 
@@ -11,8 +21,11 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     steps:
+      - name: Validate tag
+        run: '[[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
       - uses: actions/checkout@v4
         with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -20,7 +33,7 @@ jobs:
           cache: npm
       - name: Check release version and architecture
         run: |
-          node scripts/version.mjs
+          test "v$(node scripts/version.mjs)" = "$RELEASE_TAG"
           test "$(uname -m)" = arm64
       - name: Build and test
         run: |
@@ -30,19 +43,19 @@ jobs:
           npm test
       - name: Package and verify
         run: |
-          archive="Workbench-${GITHUB_REF_NAME}-macOS-arm64.zip"
+          archive="Workbench-${RELEASE_TAG}-macOS-arm64.zip"
           ditto -c -k --keepParent Workbench.app "$archive"
           ditto -x -k "$archive" "$RUNNER_TEMP/check"
           bundle="$RUNNER_TEMP/check/Workbench.app"
           codesign --verify --deep --strict "$bundle"
           test -x "$bundle/Contents/MacOS/Workbench"
-          test "$(plutil -extract CFBundleShortVersionString raw "$bundle/Contents/Info.plist")" = "${GITHUB_REF_NAME#v}"
+          test "$(plutil -extract CFBundleShortVersionString raw "$bundle/Contents/Info.plist")" = "${RELEASE_TAG#v}"
           shasum -a 256 "$archive" > "$archive.sha256"
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag \
-            --title "Workbench $GITHUB_REF_NAME" --generate-notes \
+          gh release create "$RELEASE_TAG" --verify-tag \
+            --title "Workbench $RELEASE_TAG" --generate-notes \
             --notes "macOS Apple Silicon용입니다. ZIP을 풀고 Workbench.app을 응용 프로그램 폴더에 옮기세요. Apple 공증을 받지 않은 앱입니다. 실행 환경은 README를 확인하세요." \
             Workbench-*.zip Workbench-*.zip.sha256
