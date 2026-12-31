@@ -11,6 +11,12 @@ const ok = (s) => {
 setTimeout(async () => {
   try {
     const wait = () => new Promise((r) => setTimeout(r, 60));
+    ok("#rootSetup[open]");
+    find("#chooseRoot").click();
+    await wait();
+    ok("#rootSetup[open]");
+    find("#defaultRoot").click();
+    for (let i = 0; i < 10 && !find("#tasks .prCheck"); i++) await wait();
     ok("#tasks [data-id=r0] .repoStatus.open .prCheck");
     ok("#tasks [data-id=r1] .repoStatus.draft");
     if (!find("#tasks [data-id=r1] .repoStatus").title.includes("feature/logo"))
@@ -34,7 +40,15 @@ setTimeout(async () => {
       colors.add(getComputedStyle(keyword).color);
     }
     if (colors.size !== 7) throw Error("theme colors");
-    find("#preferences button").click();
+    if (find("#savedRoot").textContent !== "/Users/demo/Documents/Workbench")
+      throw Error("default root");
+    find("#changeRoot").click();
+    window.chosenRoot = "/Users/demo/개발 폴더/CurrentTasks";
+    find("#chooseRoot").click();
+    await wait();
+    if (find("#savedRoot").textContent !== "/Users/demo/개발 폴더")
+      throw Error("custom root");
+    find("#preferences button:not(#changeRoot)").click();
     find("#codex").click();
     await wait();
     ok("#activity[open] .session .running");
@@ -1175,7 +1189,7 @@ setTimeout(async () => {
     )
       throw Error("last task removal");
     document.body.appendChild(document.createElement("output")).textContent =
-      "PASS myPR waitingAlerts taskRemoval folderChat pickPending reviewDraft reviewDrag attachments renameChat codexChat conflictPreview conflictAbort graph stats image blame editRequest codex restoreFile restoreAll panels shortcuts reviewTools since pendingOnly unseen copyReviews pressure process reviewRestore slowRepo finder rename unresolvedCount historyThread expandResolved reviewTime fixedSwitch treeOnly sidebarStatus sidebarChanges branchChanges font worktreeSwitch remove reply resolved copy outsideDetails mergePreview swatches colorAlpha material history nextFile split inline review thread general description table checkbox";
+      "PASS myPR rootSetup waitingAlerts taskRemoval folderChat pickPending reviewDraft reviewDrag attachments renameChat codexChat conflictPreview conflictAbort graph stats image blame editRequest codex restoreFile restoreAll panels shortcuts reviewTools since pendingOnly unseen copyReviews pressure process reviewRestore slowRepo finder rename unresolvedCount historyThread expandResolved reviewTime fixedSwitch treeOnly sidebarStatus sidebarChanges branchChanges font worktreeSwitch remove reply resolved copy outsideDetails mergePreview swatches colorAlpha material history nextFile split inline review thread general description table checkbox";
   } catch (e) {
     document.body.appendChild(document.createElement("output")).textContent =
       "FAILED " + e + " " + find("#toast").textContent;

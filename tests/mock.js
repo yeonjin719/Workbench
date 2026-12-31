@@ -51,6 +51,10 @@ export const invoke = async (cmd, args = {}) => {
   if (a?.action === "status" && a.dir === "r" && window.hold)
     await new Promise((resolve) => (window.resume = resolve));
   if (cmd !== "request") return;
+  if (a.action === "getRoot") return null;
+  if (a.action === "chooseRoot") return window.chosenRoot ?? null;
+  if (a.action === "defaultRoot")
+    return "/Users/demo/Documents/Workbench/CurrentTasks";
   if (a.action === "content" && ["svgA", "svgB"].includes(a.base))
     return (
       '<svg xmlns="http://www.w3.org/2000/svg" height="32" width="' +

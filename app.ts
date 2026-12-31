@@ -2435,6 +2435,70 @@ async function navigateChat(target: ChatTarget) {
     return toast("작업 폴더를 찾을 수 없습니다.");
   openRecent(target);
 }
+type RootInfo = { path: string; available: boolean };
+let activeRoot = "";
+function showRoot(path: string) {
+  $("#savedRoot").textContent = path.replace(/\/CurrentTasks$/, "");
+  $("#rootNotice").textContent =
+    path === activeRoot
+      ? "위치를 변경해도 기존 파일은 이동하지 않습니다."
+      : "저장했습니다. 앱을 다시 열면 새 위치가 적용됩니다.";
+}
+function selectRoot(message = "") {
+  const dialog = document.querySelector<HTMLDialogElement>("#rootSetup")!;
+  const buttons = dialog.querySelectorAll("button");
+  $("#rootError").textContent = message;
+  $("#cancelRoot").hidden = !activeRoot;
+  let finish!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  dialog.oncancel = (event) => {
+    if (!activeRoot || $("#chooseRoot").hasAttribute("disabled"))
+      event.preventDefault();
+    else finish();
+  };
+  const close = () => {
+    dialog.close();
+    finish();
+  };
+  $("#cancelRoot").onclick = close;
+  for (const action of ["chooseRoot", "defaultRoot"]) {
+    $("#" + action).onclick = async () => {
+      buttons.forEach((button) => (button.disabled = true));
+      try {
+        const path = await api<string | null>("", action);
+        if (!path) return;
+        activeRoot ||= path;
+        showRoot(path);
+        close();
+      } catch (error) {
+        $("#rootError").textContent = "폴더를 설정할 수 없습니다. " + error;
+      } finally {
+        buttons.forEach((button) => (button.disabled = false));
+      }
+    };
+  }
+  dialog.showModal();
+  return closed;
+}
+$("#changeRoot").onclick = () =>
+  selectRoot("앱을 다시 열 때 적용됩니다. 기존 파일은 이동하지 않습니다.");
+async function initRoot() {
+  try {
+    const saved = await api<RootInfo | null>("", "getRoot");
+    if (saved?.available) {
+      activeRoot = saved.path;
+      showRoot(activeRoot);
+      return;
+    }
+    await selectRoot(
+      saved ? "저장한 폴더를 열 수 없습니다. " + saved.path : "",
+    );
+  } catch (error) {
+    await selectRoot("설정을 읽을 수 없습니다. " + error);
+  }
+}
 async function boot() {
   await getCurrentWindow().onCloseRequested(async (e) => {
     rememberLine();
@@ -2444,6 +2508,7 @@ async function boot() {
         await getCurrentWindow().destroy();
     }
   });
+  await initRoot();
   await initShell(() => {
     trimReviews();
     reviewedText.clear();

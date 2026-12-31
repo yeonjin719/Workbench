@@ -2283,3 +2283,21 @@ button[popovertarget]:has(+ :popover-open) {
 #chatPanel.reviewTarget header {
   background: var(--active);
 }
+
+#rootSetup p,
+#rootNotice {
+  color: var(--muted);
+  line-height: 1.6;
+}
+#rootSetup code,
+#savedRoot {
+  font: var(--mono);
+  color: var(--mint);
+}
+#rootSetup #rootError {
+  color: var(--hot);
+}
+#rootNotice {
+  font-size: 12px;
+  margin: 4px 0 16px;
+}

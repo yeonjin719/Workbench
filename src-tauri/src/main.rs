@@ -18,9 +18,7 @@ fn err(e: impl ToString) -> String {
 fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap())
 }
-fn root() -> PathBuf {
-    home().join("Documents/Workbench/CurrentTasks")
-}
+mod root;
 fn read(p: &Path) -> Result<String> {
     let m = p.metadata().map_err(err)?;
     if !m.is_file() || m.len() > 2_000_000 {
@@ -58,7 +56,7 @@ fn create_task(base: &Path, name: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 fn task_folder(dir: &Path) -> bool {
-    dir.parent() == Some(root().as_path()) && dir.join("TASK.md").is_file()
+    dir.join("TASK.md").is_file() && root::load().is_ok_and(|base| dir.parent() == Some(base))
 }
 fn task_links(notes: &str) -> String {
     notes
@@ -856,15 +854,25 @@ async fn request(a: Value, workspace: State<'_, Workspace>) -> Result<Value> {
             .await
             .map_err(err)?;
     }
+    if matches!(
+        a["action"].as_str(),
+        Some("getRoot" | "chooseRoot" | "defaultRoot")
+    ) {
+        return tauri::async_runtime::spawn_blocking(move || {
+            root::setup(a["action"].as_str().unwrap())
+        })
+        .await
+        .map_err(err)?;
+    }
     if a["action"] == "createTask" {
         return tauri::async_runtime::spawn_blocking(move || {
-            create_task(&root(), a["name"].as_str().unwrap_or("")).map(|dir| json!(dir))
+            create_task(root::load()?, a["name"].as_str().unwrap_or("")).map(|dir| json!(dir))
         })
         .await
         .map_err(err)?;
     }
     if a["action"] == "scan" {
-        let tasks = tauri::async_runtime::spawn_blocking(|| scan(&root()))
+        let tasks = tauri::async_runtime::spawn_blocking(|| scan(root::load()?))
             .await
             .map_err(err)??;
         let mut allowed = HashSet::new();
@@ -890,7 +898,7 @@ async fn request(a: Value, workspace: State<'_, Workspace>) -> Result<Value> {
             } else {
                 None
             };
-            remove::task(&root(), &dir, expected.as_ref(), restore::trash)
+            remove::task(root::load()?, &dir, expected.as_ref(), restore::trash)
         })
         .await
         .map_err(err)?;
@@ -915,7 +923,7 @@ async fn request(a: Value, workspace: State<'_, Workspace>) -> Result<Value> {
             } else {
                 None
             };
-            remove::worktree(&root(), &dir, expected)
+            remove::worktree(root::load()?, &dir, expected)
         })
         .await
         .map_err(err)?;
