@@ -6,6 +6,20 @@
 
 Workbench는 Git 워크트리별 변경 사항을 검토하고, GitHub PR에 답글을 달고, 터미널을 사용할 수 있는 macOS용 개인 개발 도구입니다. 실행본은 `~/Applications/Workbench.app`에 둡니다.
 
+## 설치 및 업데이트
+
+Apple Silicon Mac에서 Workbench를 종료한 뒤 터미널에서 실행하세요. 처음 설치할 때와 업데이트할 때 같은 명령어를 사용합니다.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/yeonjin719/Workbench/main/install.sh | /bin/bash
+```
+
+[설치 스크립트](install.sh)는 GitHub 로그인이나 Homebrew 없이 최신 정식 릴리스의 ZIP을 받고 SHA-256, 앱 식별자, 버전과 서명을 확인합니다. 앱은 Apple 공증을 받지 않은 ad hoc 서명 빌드입니다. 직접 내려받으려면 [버전별 설치](#버전별-설치)를 참고하세요.
+
+처음에는 `~/Applications`에 설치합니다. 기존 앱이 `/Applications`에만 있으면 그 위치에서 업데이트합니다. 최신 버전이면 다운로드를 건너뛰며, 업데이트 후 이전 앱의 백업 경로를 표시합니다.
+
+## 첫 작업 시작하기
+
 처음 실행하면 루트 폴더를 선택합니다. 기존 위치를 계속 쓰려면 **기본 위치 사용**(`~/Documents/Workbench`)을 누르세요. 선택한 루트 아래에 `CurrentTasks`가 없으면 자동으로 만듭니다. 기존 `CurrentTasks`를 직접 선택해도 됩니다.
 
 `CurrentTasks` 아래의 TASK.md와 Git 폴더, .code-workspace를 읽고 루트 밖을 가리키는 링크는 제외합니다. 왼쪽 아래 설정에서 루트를 변경하면 다음 실행부터 적용됩니다. 기존 파일은 이동하지 않습니다.

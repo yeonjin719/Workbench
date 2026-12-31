@@ -6,7 +6,19 @@
 
 Workbench is a personal macOS development tool for reviewing changes across Git worktrees, replying to GitHub pull requests, and running terminal sessions in one window. The app interface is in Korean.
 
-## Install on Apple Silicon
+## Install or update on Apple Silicon
+
+Quit Workbench, then run the same command in Terminal for a first install or an update.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/yeonjin719/Workbench/main/install.sh | /bin/bash
+```
+
+The [installer](install.sh) uses built-in macOS tools and public GitHub releases. No GitHub login or Homebrew is required. It checks the ZIP checksum, bundle identifier, version and ad hoc signature. Apple has not notarized the app.
+
+New installs go to `~/Applications`. If the only existing copy is in `/Applications`, it is updated there. The installer skips the ZIP download when already up to date and prints the backup location after an update.
+
+### Manual installation
 
 1. Download `Workbench-vX.Y.Z-macOS-arm64.zip` from [GitHub Releases](https://github.com/yeonjin719/Workbench/releases). The app is ad hoc signed and has not been notarized by Apple.
 2. To verify the download, save the matching `.sha256` file in the same folder. Run the following command there, replacing `v1.0.0` with your version.
