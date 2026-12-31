@@ -161,6 +161,60 @@ fn size(rows: u16, cols: u16) -> PtySize {
         pixel_width: 0,
     }
 }
+
+fn codex_command(dir: &Path, inherited: &std::ffi::OsStr) -> Result<CommandBuilder> {
+    let mut paths = vec![
+        home().join(".local/bin"),
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+    ];
+    paths.extend(std::env::split_paths(inherited).filter(|p| p.is_absolute()));
+
+    // Finder doesn't inherit the login shell's PATH for versioned Homebrew Node.
+    for opt in ["/opt/homebrew/opt", "/usr/local/opt"] {
+        let Ok(entries) = fs::read_dir(opt) else { continue };
+        let mut nodes = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(version) = name.to_str().and_then(|s| s.strip_prefix("node@"))
+                .and_then(|v| v.parse::<u32>().ok()) else { continue };
+            let bin = entry.path().join("bin");
+            if bin.join("node").is_file() {
+                nodes.push((version, bin));
+            }
+        }
+        nodes.sort_unstable_by_key(|(version, _)| std::cmp::Reverse(*version));
+        paths.extend(nodes.into_iter().map(|(_, bin)| bin));
+    }
+
+    if !paths.iter().any(|p| p.join("codex").is_file()) {
+        return Err("Codex CLI를 찾을 수 없습니다. 설치 위치와 PATH를 확인하세요.".into());
+    }
+    let mut cli = CommandBuilder::new("codex");
+    cli.cwd(dir);
+    cli.env("TERM", "xterm-256color");
+    cli.env("PATH", std::env::join_paths(paths).map_err(err)?);
+    cli.args(["--sandbox", "workspace-write", "--ask-for-approval", "on-request", "--cd"]);
+    cli.arg(dir);
+    Ok(cli)
+}
+
+#[test]
+#[ignore = "requires a locally installed Codex CLI"]
+fn codex_from_finder_path() {
+    let mut cmd = codex_command(&home(), std::ffi::OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin")).unwrap();
+    cmd.arg("--version");
+    let pair = portable_pty::native_pty_system().openpty(size(24, 90)).unwrap();
+    let mut reader = pair.master.try_clone_reader().unwrap();
+    let mut child = pair.slave.spawn_command(cmd).unwrap();
+    drop(pair.slave);
+    let mut output = String::new();
+    reader.read_to_string(&mut output).unwrap();
+    assert!(child.wait().unwrap().success(), "{output}");
+    assert!(output.contains("codex-cli"), "{output}");
+    println!("{output}");
+}
+
 #[tauri::command]
 pub fn start(
     app: tauri::AppHandle,
@@ -179,25 +233,7 @@ pub fn start(
         return Err("경로가 변경되었습니다".into());
     }
     let cmd = if job == "codex" {
-        let mut cli = CommandBuilder::new(home().join(".local/bin/codex"));
-        cli.cwd(&dir);
-        cli.env("TERM", "xterm-256color");
-        cli.env(
-            "PATH",
-            format!(
-                "{}:/opt/homebrew/bin:/usr/local/bin:{}",
-                home().join(".local/bin").display(),
-                std::env::var("PATH").unwrap_or_default()
-            ),
-        );
-        cli.args([
-            "--sandbox",
-            "workspace-write",
-            "--ask-for-approval",
-            "on-request",
-            "--cd",
-        ]);
-        cli.arg(&dir);
+        let mut cli = codex_command(&dir, &std::env::var_os("PATH").unwrap_or_default())?;
         if let Some(id) = conversation.filter(|s| !s.is_empty()) {
             activity::transcript(&dir, &id)?;
             cli.args(["resume", &id]);
