@@ -18,7 +18,11 @@ Workbench is a personal macOS development tool for reviewing changes across Git 
 3. Quit any running copy, unzip the archive, and move `Workbench.app` to `~/Applications`.
 4. Install ripgrep (`rg`) and GitHub CLI (`gh`) via Homebrew for content search and pull requests.
 
-Workbench discovers tasks from `TASK.md` files, Git repositories, and `.code-workspace` files under `~/Documents/Workbench/CurrentTasks`. It skips links that point outside the Workbench directory. Right-click a parent task folder to reveal it in Finder or change its display name in Workbench. Save an empty name to restore the default.
+On first launch, choose a workspace root. Select **기본 위치 사용** to keep using `~/Documents/Workbench`. Workbench creates `CurrentTasks` under the root if needed. You can also select an existing `CurrentTasks` folder directly. Changing the root in Settings takes effect on the next launch and leaves existing files in place.
+
+Use **새 작업 폴더 만들기** to start a task without a Git repository. To use **새 대화** or resume a conversation, install and sign in to the Codex CLI. Workbench looks for `codex` in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and the app’s PATH. It also detects versioned Homebrew Node installations.
+
+Workbench discovers tasks from `TASK.md` files, Git repositories, and `.code-workspace` files under `CurrentTasks`. It skips links outside the selected root. Right-click a parent task folder to reveal it in Finder or change its display name in Workbench. Save an empty name to restore the default.
 
 ## Keyboard shortcuts
 

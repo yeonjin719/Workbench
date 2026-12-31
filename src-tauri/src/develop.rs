@@ -100,8 +100,96 @@ fn publish(d: &Path, upstream: &str, tip: &str) -> Result<Value> {
     )?;
     Ok(json!(format!("origin/develop 푸시 완료 · {}", &tip[..8])))
 }
+static LOCK: Mutex<()> = Mutex::new(());
+
+fn conflict(
+    dir: &Path,
+    base: &str,
+    source: &str,
+    branch: &str,
+    tree: &str,
+    stages: &str,
+    active: bool,
+) -> Result<Value> {
+    let mut files = std::collections::BTreeMap::new();
+    for row in stages.split_terminator('\0').take_while(|s| !s.is_empty()) {
+        let (header, path) = row.split_once('\t').ok_or("충돌 파일 경로 확인 필요")?;
+        let fields: Vec<_> = header.split_whitespace().collect();
+        if fields.len() != 3 {
+            return Err("충돌 파일 정보 확인 필요".into());
+        }
+        let entry = files.entry(path).or_insert(json!({"file":path}));
+        match fields[2] {
+            "1" => entry["ancestor"] = json!(fields[1]),
+            "2" => entry["ours"] = json!(fields[1]),
+            "3" => entry["theirs"] = json!(fields[1]),
+            _ => return Err("충돌 단계 확인 필요".into()),
+        }
+    }
+    Ok(
+        json!({"conflict":true,"active":active,"target":dir,"base":base,"source":source,"branch":branch,"tree":tree,"files":files.into_values().collect::<Vec<_>>()}),
+    )
+}
+
+fn active_conflict(dir: &Path) -> Result<Option<Value>> {
+    if branch(dir)? != "develop" {
+        return Ok(None);
+    }
+    let Ok(source) = rev(dir, "MERGE_HEAD") else {
+        return Ok(None);
+    };
+    let stages = git(dir, &["ls-files", "--unmerged", "-z"])?;
+    if stages.is_empty() {
+        return Ok(None);
+    }
+    let tree = git(dir, &["rev-parse", "--verify", "AUTO_MERGE^{tree}"]).unwrap_or_default();
+    conflict(
+        dir,
+        &rev(dir, "HEAD")?,
+        &source,
+        "MERGE_HEAD",
+        tree.trim(),
+        &stages,
+        true,
+    )
+    .map(Some)
+}
+
+pub fn abort(d: &Path, expected: &str) -> Result<Value> {
+    let _lock = LOCK
+        .try_lock()
+        .map_err(|_| "다른 develop 작업이 진행 중입니다")?;
+    let dir = target(d)?;
+    let current = active_conflict(&dir)?.ok_or("진행 중인 develop 충돌이 없습니다")?;
+    if current != serde_json::from_str::<Value>(expected).map_err(err)? {
+        return Err("대상 또는 충돌 상태가 바뀌었습니다. 다시 확인하세요.".into());
+    }
+    let tree = current["tree"].as_str().unwrap_or("");
+    // Refuse to discard edits or staged resolutions made since Git wrote the conflict.
+    if tree.is_empty()
+        || rev(&dir, "MERGE_AUTOSTASH").is_ok()
+        || git(&dir, &["diff", "--quiet", "--no-ext-diff", tree, "--"]).is_err()
+        || git(
+            &dir,
+            &[
+                "diff",
+                "--cached",
+                "--quiet",
+                "--no-ext-diff",
+                "--diff-filter=u",
+                tree,
+                "--",
+            ],
+        )
+        .is_err()
+    {
+        return Err("충돌 이후의 수정 또는 저장 상태를 확인할 수 없어 취소하지 않았습니다. 터미널에서 확인하세요.".into());
+    }
+    git(&dir, &["merge", "--abort"])?;
+    Ok(json!("develop 병합을 취소했습니다"))
+}
+
 pub fn apply(d: &Path, b: &str, expected: Option<&str>, push: bool) -> Result<Value> {
-    static LOCK: Mutex<()> = Mutex::new(());
     let _lock = LOCK
         .try_lock()
         .map_err(|_| "다른 develop 작업이 진행 중입니다")?;
@@ -111,6 +199,9 @@ pub fn apply(d: &Path, b: &str, expected: Option<&str>, push: bool) -> Result<Va
         return Err("병합할 작업 브랜치를 선택하세요".into());
     }
     let dir = target(d)?;
+    if let Some(conflict) = active_conflict(&dir)? {
+        return Ok(conflict);
+    }
     if !only_push {
         clean(d)?;
     }
@@ -150,8 +241,27 @@ pub fn apply(d: &Path, b: &str, expected: Option<&str>, push: bool) -> Result<Va
     let result = if only_push {
         git(d, &["rev-parse", &format!("{base}^{{tree}}")])?
     } else {
-        git(d, &["merge-tree", "--write-tree", base, &source])
-            .map_err(|e| format!("자동 병합 불가 · 작업 폴더는 변경하지 않았습니다.\n{e}"))?
+        let (clean, bytes) = command_output(
+            d,
+            "/usr/bin/git",
+            &[
+                "merge-tree",
+                "--write-tree",
+                "-z",
+                "--no-messages",
+                base,
+                &source,
+            ],
+            true,
+        )?;
+        let output = String::from_utf8(bytes).map_err(err)?;
+        let (tree, stages) = output
+            .split_once('\0')
+            .ok_or("병합 결과를 읽을 수 없습니다")?;
+        if !clean {
+            return conflict(&dir, base, &source, b, tree, stages, false);
+        }
+        tree.to_owned()
     };
     let tree = result.trim();
     let mut plan = json!({"tree":tree,"target":dir,"source":source,"upstream":upstream,"local":local,"branch":b});
@@ -258,13 +368,16 @@ pub fn apply(d: &Path, b: &str, expected: Option<&str>, push: bool) -> Result<Va
             ],
         )
     };
-    merge().map_err(|e| {
-        format!(
+    if let Err(e) = merge() {
+        if let Some(conflict) = active_conflict(&dir)? {
+            return Ok(conflict);
+        }
+        return Err(format!(
             "병합 중단 · 작업 위치와 충돌 여부를 확인하세요.\n{}\n{}",
             dir.display(),
             e
-        )
-    })?;
+        ));
+    }
     if !push {
         return Ok(json!("로컬 develop 병합 완료 · 상단에서 develop 푸시 가능"));
     }
@@ -364,5 +477,60 @@ fn merge_uses_latest_develop_and_pushes_only_when_requested() {
         remote_heads(&base, "feature/ui").unwrap().1,
         rev(&base, "HEAD").unwrap()
     );
+    let path = base.join("two words.ts");
+    fs::write(&path, "develop\n").unwrap();
+    run(&["add", "."]);
+    run(&["commit", "-m", "develop"]);
+    run(&["push", "origin", "develop"]);
+    run(&["switch", "feature/ui"]);
+    fs::write(&path, "feature\n").unwrap();
+    run(&["add", "."]);
+    run(&["commit", "-m", "feature"]);
+    run(&["push", "origin", "feature/ui"]);
+    let preview = apply(&base, "feature/ui", None, false).unwrap();
+    assert_eq!(preview["active"], false);
+    assert_eq!(branch(&base).unwrap(), "feature/ui");
+    assert_eq!(read(&path).unwrap(), "feature\n");
+    assert_eq!(preview["files"][0]["file"], "two words.ts");
+    assert_eq!(
+        op(
+            &base,
+            &json!({"action":"content","base":preview["files"][0]["ours"]})
+        )
+        .unwrap(),
+        "develop\n"
+    );
+    assert_eq!(
+        op(
+            &base,
+            &json!({"action":"content","base":preview["files"][0]["theirs"]})
+        )
+        .unwrap(),
+        "feature\n"
+    );
+    assert!(op(
+        &base,
+        &json!({"action":"mergeResult","base":preview["tree"],"file":"two words.ts"})
+    )
+    .unwrap()
+    .as_str()
+    .unwrap()
+    .contains("<<<<<<<"));
+    assert!(abort(&base, &preview.to_string()).is_err());
+    run(&["switch", "develop"]);
+    assert!(git(&base, &["merge", "feature/ui"]).is_err());
+    let active = apply(&base, "develop", None, true).unwrap();
+    assert_eq!(active["active"], true);
+    assert_eq!(workspace_status(&base).unwrap()["merging"], true);
+    assert!(abort(&base, &preview.to_string()).is_err());
+    let original = read(&path).unwrap();
+    fs::write(&path, "keep me").unwrap();
+    assert!(abort(&base, &active.to_string()).is_err());
+    assert_eq!(read(&path).unwrap(), "keep me");
+    fs::write(&path, original).unwrap();
+    abort(&base, &active.to_string()).unwrap();
+    assert_eq!(read(&path).unwrap(), "develop\n");
+    assert!(!busy(&base).unwrap());
+    assert_eq!(workspace_status(&base).unwrap()["merging"], false);
     fs::remove_dir_all(base).unwrap();
 }

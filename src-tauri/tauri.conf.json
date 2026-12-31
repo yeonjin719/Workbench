@@ -6,6 +6,7 @@
     "windows": [
       {
         "title": "Workbench",
+        "dragDropEnabled": false,
         "width": 1380,
         "height": 880,
         "minWidth": 960,
@@ -19,7 +20,7 @@
         {
           "identifier": "main",
           "windows": ["main"],
-          "permissions": ["core:event:default", "core:window:allow-destroy"]
+          "permissions": ["core:event:default", "core:window:allow-destroy", "core:window:allow-set-simple-fullscreen"]
         }
       ]
     }

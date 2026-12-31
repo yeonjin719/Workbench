@@ -2,6 +2,11 @@ import { fileIcon } from "./material";
 import { invoke } from "@tauri-apps/api/core";
 import {
   createElement,
+  Maximize2,
+  Minimize2,
+  Paperclip,
+  Pencil,
+  Settings,
   RefreshCw,
   Folder,
   FolderOpen,
@@ -36,6 +41,11 @@ import {
   Undo2,
 } from "lucide";
 export const icons = {
+  Maximize2,
+  Minimize2,
+  Paperclip,
+  Pencil,
+  Settings,
   RefreshCw,
   Folder,
   FolderOpen,
@@ -152,6 +162,7 @@ export function ask(
   });
 }
 export type Repo = {
+  taskLinks?: string;
   dir: string;
   name: string;
   linked: boolean;
@@ -178,6 +189,7 @@ export function divider(
   name: string,
   label: string,
   shortcut: string,
+  right = false,
 ) {
   const handle = document.createElement("div");
   handle.className = "divider";
@@ -194,12 +206,12 @@ export function divider(
   const fold = (hidden: boolean) => {
     panel.hidden = hidden;
     localStorage[foldKey] = hidden ? "1" : "0";
-    button.innerHTML = icon(hidden ? "ChevronRight" : "ChevronLeft");
+    button.innerHTML = icon(hidden !== right ? "ChevronRight" : "ChevronLeft");
     button.title = label + (hidden ? " 펼치기" : " 접기") + " " + shortcut;
     button.setAttribute("aria-label", button.title);
     button.setAttribute("aria-expanded", String(!hidden));
   };
-  fold(localStorage[foldKey] === "1");
+  fold((localStorage[foldKey] ?? (panel.hidden ? "1" : "0")) === "1");
   button.onclick = () => fold(!panel.hidden);
   button.onkeydown = (e) => {
     if (e.key === "Home") {
@@ -209,7 +221,7 @@ export function divider(
     }
     if (panel.hidden || !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
     e.preventDefault();
-    resize(panel.offsetWidth + (e.key === "ArrowLeft" ? -16 : 16));
+    resize(panel.offsetWidth + ((e.key === "ArrowLeft") !== right ? -16 : 16));
     setWidth(panel.style.width);
   };
   handle.title = "드래그 또는 ← →로 너비 조절 · 더블클릭 또는 Home으로 초기화";
@@ -220,20 +232,125 @@ export function divider(
   handle.ondblclick = (e) => {
     if (e.target === handle) setWidth("");
   };
+  dragDivider(
+    handle,
+    () => {
+      if (panel.hidden) return;
+      const width = panel.offsetWidth;
+      return (dx) => resize(width + dx * (right ? -1 : 1));
+    },
+    () => setWidth(panel.style.width),
+  );
+  if (right) panel.before(handle);
+  else panel.after(handle);
+  return fold;
+}
+
+function dragDivider(
+  handle: HTMLElement,
+  start: () => ((dx: number) => void) | undefined,
+  save: () => void,
+) {
   handle.onpointerdown = (e) => {
-    if (e.button !== 0 || e.target !== handle || panel.hidden) return;
+    if (e.button !== 0 || e.target !== handle) return;
+    const move = start();
+    if (!move) return;
     e.preventDefault();
-    const start = e.clientX,
-      width = panel.offsetWidth;
     handle.setPointerCapture(e.pointerId);
     handle.classList.add("dragging");
-    handle.onpointermove = (event) => resize(width + event.clientX - start);
+    handle.onpointermove = (event) => move(event.clientX - e.clientX);
     handle.onlostpointercapture = () => {
       handle.onpointermove = null;
       handle.classList.remove("dragging");
-      setWidth(panel.style.width);
+      save();
     };
   };
-  panel.after(handle);
-  return fold;
+}
+
+export function diffDivider(left: HTMLElement, right: HTMLElement) {
+  const handle = document.createElement("div");
+  handle.className = "divider diffDivider";
+  handle.tabIndex = 0;
+  handle.setAttribute("role", "separator");
+  handle.setAttribute("aria-label", "변경 전후 너비 조절");
+  handle.setAttribute("aria-orientation", "vertical");
+  handle.setAttribute("aria-valuemin", "15");
+  handle.setAttribute("aria-valuemax", "85");
+  handle.title =
+    "드래그 또는 ← →로 변경 전후 너비 조절 · 더블클릭 또는 Home으로 반반 보기";
+  left.after(handle);
+  const percent = () => Number(handle.getAttribute("aria-valuenow"));
+  function resize(value: number) {
+    const ratio = Math.max(15, Math.min(85, Math.round(value)));
+    left.style.flexGrow = String(ratio);
+    right.style.flexGrow = String(100 - ratio);
+    handle.setAttribute("aria-valuenow", String(ratio));
+  }
+  const save = () => {
+    localStorage.diffSplitPercent = percent();
+  };
+  resize(Number(localStorage.diffSplitPercent) || 50);
+  dragDivider(
+    handle,
+    () => {
+      const width = left.offsetWidth + right.offsetWidth;
+      const initial = percent();
+      return (dx) => resize(initial + (100 * dx) / width);
+    },
+    save,
+  );
+  handle.ondblclick = () => {
+    resize(50);
+    save();
+  };
+  handle.onkeydown = (e) => {
+    if (e.key === "Home") resize(50);
+    else if (e.key === "ArrowLeft") resize(percent() - 5);
+    else if (e.key === "ArrowRight") resize(percent() + 5);
+    else return;
+    e.preventDefault();
+    save();
+  };
+}
+
+export function images(parent: HTMLElement, ...sources: string[]) {
+  parent.innerHTML = '<div class="imagePair"></div>';
+  const box = parent.firstElementChild!;
+  sources.forEach((src, i) => {
+    const fig = document.createElement("figure");
+    const title = sources.length === 1 ? "이미지" : ["변경 전", "변경 후"][i];
+    const caption = document.createElement("figcaption");
+    caption.textContent = title;
+    fig.append(caption);
+    if (src) {
+      const image = new Image();
+      image.alt = title;
+      image.onload = () => {
+        caption.textContent =
+          title + " · " + image.naturalWidth + " × " + image.naturalHeight;
+      };
+      image.onerror = () => {
+        image.hidden = true;
+        caption.textContent = title + " · 이미지를 읽을 수 없습니다";
+      };
+      image.src = src;
+      fig.append(image);
+    } else fig.append("파일 없음");
+    box.append(fig);
+  });
+}
+
+export const isSvg = (name: string) => /\.svg$/i.test(name);
+export function previewSvg(name: string, ...sources: string[]) {
+  const dialog = $("#svgPreview") as HTMLDialogElement;
+  $("#svgTitle").textContent = name;
+  const body = $("#svgFigures");
+  images(body, ...sources);
+  $("#svgBackground").onclick = () => {
+    $("#svgBackground").textContent = body.classList.toggle("light")
+      ? "어두운 배경"
+      : "밝은 배경";
+  };
+  dialog.onclose = () => body.replaceChildren();
+  dialog.showModal();
 }

@@ -11,6 +11,9 @@ export type Comment = {
 };
 export type PR = {
   id: string;
+  changedFiles: number;
+  additions: number;
+  deletions: number;
   number: number;
   title: string;
   body: string;

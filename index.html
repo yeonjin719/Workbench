@@ -8,8 +8,13 @@
   <body>
     <aside>
       <header>
-        <strong class="brand">W</strong><b>Workbench</b
+        <img src="brand.png" class="brand" alt="" /><b>Workbench</b
         ><span class="grow"></span
+        ><button
+          id="createTask"
+          title="새 작업 폴더"
+          aria-label="새 작업 폴더"
+        ></button
         ><button id="refresh" title="새로고침"></button>
       </header>
       <div class="pad">
@@ -19,15 +24,22 @@
           aria-label="업무 찾기"
         />
       </div>
-      <button id="mine">내 PR</button>
+      <div class="quickLinks">
+        <button id="mine">내 PR</button
+        ><button id="codex" title="최근 Codex 작업과 실행 상태 보기">
+          Codex 현황
+        </button>
+      </div>
       <section id="tasks"></section>
       <footer>
-        CurrentTasks<span class="grow"></span><span id="count"></span>
+        <button id="settings" title="설정" aria-label="설정"></button
+        >CurrentTasks<span class="grow"></span><span id="count"></span>
       </footer>
     </aside>
     <main>
       <header id="top"></header>
       <nav id="nav"></nav>
+      <div id="waitingChats" role="status" hidden></div>
       <section id="work"></section>
       <div id="resize"></div>
       <div id="dock">
@@ -36,6 +48,219 @@
       </div>
       <footer id="status"></footer>
     </main>
+    <section id="chatPanel" aria-label="Codex 대화" hidden>
+      <header>
+        <strong>Codex</strong
+        ><small class="grow ellipsis" id="chatRepo"></small>
+        <button
+          id="renameChat"
+          aria-label="대화 이름 변경"
+          title="Workbench 대화 이름 변경"
+        ></button>
+        <button
+          id="chatRefresh"
+          title="대화 새로고침"
+          aria-label="대화 새로고침"
+        ></button>
+        <button id="newChat">새 대화</button><button id="expandChat"></button
+        ><button
+          id="hideChat"
+          aria-label="Codex 접기"
+          title="Codex 접기"
+        ></button>
+      </header>
+      <nav>
+        <button id="chatList" title="대화 찾기" aria-label="대화 찾기"></button>
+        <button
+          id="prevChat"
+          title="이전 세션 (Ctrl Shift Tab)"
+          aria-label="이전 세션"
+        ></button>
+        <div id="chatTabs" aria-label="열린 세션"></div>
+        <button
+          id="nextChat"
+          title="다음 세션 (Ctrl Tab)"
+          aria-label="다음 세션"
+        ></button>
+      </nav>
+      <section id="chatLog" aria-label="대화 기록"></section>
+      <section id="chatLive" hidden></section>
+      <div id="chatActions">
+        <small class="grow" role="status"></small
+        ><button class="primary" id="resumeChat" hidden>이어가기</button>
+      </div>
+      <div id="chatDraft" hidden>
+        <input id="chatFiles" type="file" multiple hidden />
+        <div id="chatAttachments" aria-label="첨부 파일" hidden></div>
+        <textarea
+          aria-label="Codex 메시지"
+          placeholder="Codex에 메시지 보내기"
+          rows="3"
+          spellcheck="false"
+          autocorrect="off"
+          autocapitalize="off"
+        ></textarea>
+        <div class="row">
+          <button
+            id="attachFiles"
+            aria-label="파일 첨부"
+            title="파일 첨부 · ⌘V 또는 드래그 · 최대 6개, 합계 20MB"
+          ></button>
+          <small class="grow">Enter 전송 · ⇧Enter 줄바꿈</small>
+          <button id="clearDraft">지우기</button>
+          <button id="pasteDraft" title="전송하지 않고 CLI 입력창에 넣기">
+            넣기
+          </button>
+          <button class="primary" id="sendDraft">전송</button>
+        </div>
+      </div>
+    </section>
+    <dialog id="activity" aria-label="Codex 작업 현황">
+      <form method="dialog">
+        <div class="row">
+          <h3 class="grow">Codex 작업 현황</h3>
+          <button>닫기</button>
+        </div>
+        <p class="muted">최근 로컬 세션 20개 · 마지막으로 확인한 상태</p>
+        <section id="sessions"></section>
+      </form>
+    </dialog>
+    <template id="emptyTemplate">
+      <div class="emptyWorkspace">
+        <svg
+          width="204"
+          height="126"
+          viewBox="0 0 204 126"
+          fill="none"
+          aria-hidden="true"
+        >
+          <defs>
+            <linearGradient id="folderFace" x2="0.25" y2="1">
+              <stop stop-color="#32635c" />
+              <stop offset="1" stop-color="#1b3033" />
+            </linearGradient>
+          </defs>
+          <g stroke="#45545c" stroke-linecap="round">
+            <path
+              d="M12 106h180M32 113h26m90 0h19M27 48h8m-4-4v8m136 22h8m-4-4v8"
+            />
+            <path d="M18 81h1m165-34h1M125 12h1M49 20h1" stroke-width="3" />
+          </g>
+          <path
+            d="M48 98V37q0-7 7-7h28l12 10h50q7 0 7 7v51"
+            fill="#203e3f"
+            stroke="#65bca8"
+            stroke-width="1.5"
+          />
+          <g transform="rotate(-9 106 57)">
+            <rect
+              x="73"
+              y="24"
+              width="70"
+              height="62"
+              rx="5"
+              fill="#293441"
+              stroke="#7b909e"
+            />
+            <path
+              d="M84 35h24m-24 7h41"
+              stroke="#91a6b3"
+              stroke-width="2"
+              stroke-linecap="round"
+            />
+          </g>
+          <path
+            d="M48 99l9-40q1-6 8-6h91q7 0 5 7l-9 40q-1 6-8 6H55q-8 0-7-7Z"
+            fill="url(#folderFace)"
+            stroke="#73d3bc"
+            stroke-width="1.5"
+          />
+          <g stroke="#9cecd8" stroke-width="2" stroke-linecap="round">
+            <path d="M96 72v16m0-4c0-9 15-3 15-12M158 19h10m-5-5v10" />
+            <circle cx="96" cy="69" r="3" />
+            <circle cx="111" cy="69" r="3" />
+            <circle cx="96" cy="91" r="3" />
+          </g>
+        </svg>
+        <h1>첫 작업을 시작하세요</h1>
+        <p>
+          작업 폴더를 만들면 Git 저장소 없이도<br />바로 Codex와 대화할 수
+          있어요.
+        </p>
+        <button class="primary" id="firstTask">새 작업 폴더 만들기</button>
+        <button id="taskLocation" aria-label="작업 폴더 위치 설정">
+          <span class="ellipsis"></span>
+        </button>
+      </div>
+    </template>
+    <dialog id="rootSetup" aria-labelledby="rootTitle">
+      <h3 id="rootTitle">Workbench 루트 폴더 선택</h3>
+      <p>
+        선택한 폴더 안의 <code>CurrentTasks</code>에서 작업을 찾습니다. 폴더가
+        없으면 새로 만듭니다. 기존 <code>CurrentTasks</code>를 직접 선택해도
+        됩니다.
+      </p>
+      <small>기본 위치</small>
+      <code>~/Documents/Workbench</code>
+      <p id="rootError" role="alert"></p>
+      <nav>
+        <button id="cancelRoot">취소</button>
+        <button id="defaultRoot">기본 위치 사용</button>
+        <button id="chooseRoot" class="primary">폴더 선택…</button>
+      </nav>
+    </dialog>
+    <dialog id="preferences" aria-labelledby="settingsTitle">
+      <form method="dialog">
+        <h3 id="settingsTitle">설정</h3>
+        <div class="row">
+          <strong class="grow">루트 폴더</strong>
+          <button type="button" id="changeRoot">변경…</button>
+        </div>
+        <code id="savedRoot"></code>
+        <p id="rootNotice">
+          변경한 위치는 앱을 다시 열 때 적용됩니다. 기존 파일은 이동하지
+          않습니다.
+        </p>
+        <label
+          >코드 색상
+          <select id="codeTheme">
+            <option value="default">Workbench 기본</option>
+            <option value="github">GitHub Dark Dimmed</option>
+            <option value="vscode">VS Code Dark+</option>
+            <option value="tokyo">Tokyo Night</option>
+            <option value="mocha">Catppuccin Mocha</option>
+            <option value="nord">Nord</option>
+            <option value="gruvbox">Gruvbox Dark</option>
+          </select>
+        </label>
+        <pre
+          class="codePreview"
+        ><span class="tok-comment">// 코드 미리보기</span>
+<span class="tok-keyword">const</span> <span class="tok-variableName">task</span> = {
+  <span class="tok-propertyName">title</span>: <span class="tok-string">"Workbench"</span>,
+  <span class="tok-propertyName">changes</span>: <span class="tok-number">3</span>
+}</pre>
+        <label
+          ><input type="checkbox" id="notifyDone" /> Codex 작업 완료 시 macOS
+          알림</label
+        >
+        <label
+          ><input type="checkbox" id="pinWaiting" /> Codex 선택·승인 요청 고정
+          알림</label
+        >
+        <nav><button class="primary">닫기</button></nav>
+      </form>
+    </dialog>
+    <dialog id="svgPreview" aria-labelledby="svgTitle">
+      <form method="dialog">
+        <header>
+          <strong id="svgTitle" class="ellipsis grow"></strong>
+          <button type="button" id="svgBackground">밝은 배경</button>
+          <button>닫기</button>
+        </header>
+      </form>
+      <section id="svgFigures"></section>
+    </dialog>
     <dialog id="myPRs"></dialog>
     <dialog id="ask">
       <form method="dialog">
@@ -47,6 +272,18 @@
           ><button class="primary" value="ok">확인</button>
         </nav>
       </form>
+    </dialog>
+    <dialog id="chatPicker" aria-label="대화 찾기">
+      <header>
+        <input
+          type="search"
+          id="chatSearch"
+          placeholder="대화 제목이나 폴더 검색"
+          aria-label="대화 검색"
+          autofocus
+        /><button id="closePicker">닫기</button>
+      </header>
+      <section id="chatChoices"></section>
     </dialog>
     <div id="toast" role="status" hidden></div>
     <script src="app.js"></script>
