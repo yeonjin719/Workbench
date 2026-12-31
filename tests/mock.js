@@ -57,6 +57,8 @@ export const invoke = async (cmd, args = {}) => {
       (a.base === "svgA" ? 12 : 24) +
       '"/>'
     );
+  if (a.action === "read" && a.file === "src/r2.ts")
+    return "/** 두 배로 계산\n * @param n 입력값\n * @returns <b>결과</b>\n */\nexport function twice(n: number) {return n * 2}\ntwice(5)";
   if (a.action === "read" && a.file === "zz-readme.MD")
     return "# 문서\n\n- [x] 완료\n\n|표|\n|---|\n|값|\n\n<script>bad()</script>";
   if (a.action === "read" && a.file === "zz-preview.svg")
@@ -257,7 +259,7 @@ export const invoke = async (cmd, args = {}) => {
       },
     },
     files:
-      "style.css\0src/test.tsx\0zz-preview.svg\0zz-readme.MD\0src/테스트 image.GIF\0",
+      "style.css\0src/r2.ts\0src/test.tsx\0zz-preview.svg\0zz-readme.MD\0src/테스트 image.GIF\0",
     read:
       a.file === "style.css"
         ? ".x {color:#123456; background:rgba(2, 4, 6, 0.3);border-color:hsl(120, 40%, 60%)}"

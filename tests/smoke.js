@@ -1,5 +1,5 @@
 import "../app.ts";
-import { EditorView } from "@codemirror/view";
+import { EditorView, activateHover } from "@codemirror/view";
 const find = (s) => document.querySelector(s);
 const step = async (id) => {
   find('[data-id="' + id + '"]').click();
@@ -176,6 +176,44 @@ setTimeout(async () => {
     if (find('.list [title="src/r.ts"]')) throw Error("foreign file");
     find('.list [title="src/r2.ts"]').click();
     await wait();
+    async function dropToFiles(source) {
+      const dataTransfer = new DataTransfer();
+      const drag = (el, type) =>
+        el.dispatchEvent(
+          new DragEvent(type, {
+            dataTransfer,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      if (!source.draggable) throw Error("not draggable");
+      drag(source, "dragstart");
+      const target = find('#nav [data-id="files"].fileTarget');
+      if (drag(target, "dragover")) throw Error("drop rejected");
+      drag(target, "drop");
+      drag(source, "dragend");
+      await wait();
+    }
+    async function checkDoc(selector) {
+      const editor = EditorView.findFromDOM(find(selector));
+      activateHover(
+        editor,
+        editor.state.sliceDoc().lastIndexOf("twice") + 1,
+        1,
+      );
+      await wait();
+      const doc = find(".jsDoc");
+      if (
+        !doc?.textContent.includes("@param n 입력값") ||
+        doc.querySelector("b")
+      )
+        throw Error("JSDoc hover");
+    }
+    await checkDoc(".cm-merge-b .cm-content");
+    await dropToFiles(find('#changeRows [title="src/r2.ts"]'));
+    ok('#nav [data-id="files"].active');
+    ok('.tabs [title="src/r2.ts"].active');
+    await checkDoc(".cm-content");
     await step("r0");
     await step("r1");
     localStorage.lastt = "r";
@@ -389,6 +427,10 @@ setTimeout(async () => {
     ok("#changeRows .statTotal .delta");
     await step("history");
     ok("#commits .gitGraph circle");
+    await dropToFiles(find("#paths button.active"));
+    ok('#nav [data-id="history"].active');
+    if (!find("#toast").textContent.includes("찾을 수 없는 파일"))
+      throw Error("missing file drop");
     ok('.diffDivider[aria-valuenow="55"]');
     find(".diffDivider").dispatchEvent(new MouseEvent("dblclick"));
     if (Math.abs(leftWidth() - find(".cm-merge-b").offsetWidth) > 1)

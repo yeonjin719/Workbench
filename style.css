@@ -452,6 +452,37 @@ a {
   font-size: 13px;
   padding: 0 6px;
 }
+#work :is(.tree, .tabs) [draggable="true"] {
+  -webkit-user-drag: element;
+  cursor: grab;
+  user-select: none;
+}
+#work :is(.tree, .tabs) [draggable="true"] img {
+  pointer-events: none;
+}
+#nav .fileTarget {
+  color: var(--mint);
+  background: var(--active);
+  border: 1px dashed var(--mint);
+}
+#nav .fileTarget:hover {
+  background: #30534b;
+}
+.jsDoc {
+  max-width: min(480px, 60vw);
+  max-height: 36vh;
+  overflow: auto;
+  padding: 10px 14px;
+  font: 13px/1.6 -apple-system, sans-serif;
+  color: #dee4eb;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.jsDoc strong {
+  display: block;
+  color: var(--mint);
+  font: var(--mono);
+}
 .tabs button {
   padding: 5px;
 }

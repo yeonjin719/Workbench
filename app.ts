@@ -36,6 +36,7 @@ import { EditorView } from "@codemirror/view";
 import { EditorState } from "@codemirror/state";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { language } from "./colors";
+import { jsDocHover } from "./jsdoc";
 import { tree } from "./tree";
 import {
   markdown,
@@ -638,7 +639,44 @@ function focusRepo(repo: Repo) {
   localStorage["last" + task.dir] = r.dir;
   chrome();
 }
-async function go(t: Task, repo: Repo, m: Mode, fresh = false) {
+function dragToFiles(source: HTMLElement, repo: Repo, file: string) {
+  source.draggable = true;
+  source.ondragstart = (e) => {
+    if (!e.dataTransfer) return;
+    const tab = $('#nav [data-id="files"]');
+    const token = generation;
+    e.dataTransfer.setData("text/plain", file);
+    e.dataTransfer.effectAllowed = "copy";
+    tab.classList.add("fileTarget");
+    const clear = () => {
+      tab.classList.remove("fileTarget");
+      tab.ondragover = tab.ondrop = null;
+      source.removeEventListener("dragend", clear);
+    };
+    source.addEventListener("dragend", clear);
+    tab.ondragover = (event) => {
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    };
+    tab.ondrop = async (event) => {
+      event.preventDefault();
+      clear();
+      const names = await fileNames(repo);
+      if (token !== generation) return;
+      if (!names.includes(file))
+        return toast("현재 작업 폴더에서 찾을 수 없는 파일입니다 · " + file);
+      await go(task, repo, "files", false, { file, names });
+    };
+  };
+}
+type FileTarget = { file: string; names: string[] };
+async function go(
+  t: Task,
+  repo: Repo,
+  m: Mode,
+  fresh = false,
+  target?: FileTarget,
+) {
   if (!repo) return toast("연결된 Git 폴더가 없습니다");
   if (
     dirty() &&
@@ -666,7 +704,7 @@ async function go(t: Task, repo: Repo, m: Mode, fresh = false) {
   chrome();
   if (m !== "overview" && !allWorktrees) void refreshOthers(t, token);
   if (m === "overview") await overview(token);
-  if (m === "files") await files(token);
+  if (m === "files") await files(token, target);
   if (m === "changes") await review(token);
   if (m === "history") await historyView(token);
   if (m === "pr") {
@@ -1072,7 +1110,13 @@ async function overview(token: number) {
   });
 }
 function extensions(file: string) {
-  return [basicSetup, oneDark, language(file), picker];
+  return [
+    basicSetup,
+    oneDark,
+    language(file),
+    picker,
+    /\.[cm]?[jt]sx?$/i.test(file) ? jsDocHover : [],
+  ];
 }
 function panel() {
   work.innerHTML =
@@ -1106,9 +1150,12 @@ function dirty() {
   return opened && opened.original !== textOf(opened.editor);
 }
 let fileRequest = 0;
-async function files(token: number) {
+async function fileNames(repo: Repo) {
+  return (await api(repo.dir, "files")).split("\0").filter(Boolean).sort();
+}
+async function files(token: number, target?: FileTarget) {
   panel();
-  const names = (await api(r.dir, "files")).split("\0").filter(Boolean).sort();
+  const names = target?.names ?? (await fileNames(r));
   if (token !== generation) return;
   const tabs: string[] = JSON.parse(
     localStorage["tabs" + r.dir] || "[]",
@@ -1317,6 +1364,7 @@ async function files(token: number) {
       effects: EditorView.scrollIntoView(pos, { y: "center" }),
     });
   }
+  if (target) return open(target.file);
   const last = localStorage["open" + r.dir];
   if (tabs.length) await open(tabs.includes(last) ? last : tabs[0]);
   else $(".tabs").innerText = "파일을 선택하세요";
@@ -1592,9 +1640,11 @@ async function historyView(token: number) {
       paths.innerHTML = items.length
         ? tree(items)
         : '<p class="muted">검색 결과 없음</p>';
-      indices = Array.from(paths.querySelectorAll("button"), (b) =>
-        Number(b.dataset.id),
-      );
+      indices = Array.from(paths.querySelectorAll("button"), (b) => {
+        const i = Number(b.dataset.id);
+        dragToFiles(b, r, files[i].file);
+        return i;
+      });
     }
     async function select(i: number) {
       const file = files[i];
@@ -1639,6 +1689,7 @@ async function historyView(token: number) {
         " / " +
         indices.length +
         btn("next", "", "ChevronRight", "", "다음 파일");
+      dragToFiles($(".tabs .grow"), r, file.file);
       bind($(".tabs"), (action) => {
         if (action === "layout") {
           localStorage.split = split ? "0" : "1";
@@ -2026,6 +2077,12 @@ async function review(token: number) {
             "<h4>" + esc(label) + " · " + items.length + "</h4>" + tree(items),
         )
         .join("");
+    changeRows
+      .querySelectorAll<HTMLElement>('.tree button[data-id^="f"]')
+      .forEach((button) => {
+        const change = rows[Number(button.dataset.id!.slice(1))];
+        dragToFiles(button, change.r, change.file);
+      });
     visibleRows = rows;
     if (base !== "@review") void statistics(changeRows, rows);
     changeRows
@@ -2122,6 +2179,7 @@ async function review(token: number) {
         : "") +
       btn("check", checked(c) ? "검토 취소" : "검토 완료", "Check") +
       btn("next", "", "ChevronRight", "", "다음 미검토 파일");
+    dragToFiles($(".tabs .grow"), c.r, c.file);
     const currentRev = c.kind === "work" ? "" : c.end;
     const oldRev = committed ? c.kind : undefined;
     const leftRev = c.kind === "staged" ? "HEAD" : oldRev;
