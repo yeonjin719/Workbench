@@ -38,6 +38,28 @@ macOS용 개인 개발 도구. 실행본은 `~/Applications/Workbench.app`에 �
 - develop 병합은 현재 브랜치와 origin의 동일 브랜치가 일치할 때 사용할 수 있습니다. 확인 창에서 대상 경로와 커밋을 검토하세요. 이미 develop 워크트리가 있으면 그곳에서 처리합니다. 없으면 현재 폴더가 develop으로 전환됩니다. 원격과 다른 미푸시 커밋이 develop에 있으면 그 이력을 보존합니다.
 - 실행 시 origin/develop을 fast-forward 방식으로 pull 하고 원격 작업 브랜치를 다시 가져옵니다. 최신 develop 포함 여부와 확인한 SHA를 대조한 뒤 병합합니다. 기본값은 로컬 병합입니다. 병합 후 푸시를 선택하면 예상한 결과와 일치할 때만 origin/develop에 푸시합니다. 기존 미푸시 커밋도 함께 올라가므로 목록을 확인하세요. 이미 병합했다면 같은 저장소의 작업 브랜치에서 상단 develop 푸시를 사용하세요. 최신화 실패 또는 원격 변경 시 작업 브랜치 병합을 중단합니다. 충돌이 나면 해당 경로에서 직접 해결해야 합니다. 강제 푸시와 강제 초기화는 하지 않습니다.
 
+## 버전별 설치
+
+[GitHub Releases](https://github.com/yeonjin719/Workbench/releases)에서 원하는 버전의 `Workbench-vX.Y.Z-macOS-arm64.zip`을 받습니다. Apple Silicon Mac용이며 ad hoc 서명만 적용해 Apple 공증은 받지 않았습니다. 기존 앱을 종료하고 ZIP을 풀어 `Workbench.app`을 `~/Applications`에 옮깁니다. 검색과 PR 기능에는 Homebrew의 rg와 gh가 필요합니다.
+
+다운로드한 폴더에서 같은 릴리스의 `.sha256` 파일로 무결성을 확인할 수 있습니다.
+
+```sh
+shasum -a 256 -c Workbench-v1.0.0-macOS-arm64.zip.sha256
+```
+
+## 새 버전 배포
+
+변경 사항을 커밋한 뒤 최신 main에서 아래 명령을 실행합니다. 버그 수정은 patch, 기능 추가는 minor, 호환성이 깨지는 변경은 major를 사용합니다.
+
+```sh
+git switch main
+git pull --ff-only origin main
+tag=$(npm --silent version patch) && git push --atomic origin main "refs/tags/$tag"
+```
+
+`npm version`이 package.json과 npm 및 Rust 버전 파일을 함께 갱신하고 커밋과 태그를 만듭니다. 태그를 푸시하면 [GitHub Actions](https://github.com/yeonjin719/Workbench/actions/workflows/release.yml)에서 버전 확인, 빌드, 테스트, ZIP 및 서명 검증을 거쳐 릴리스를 공개합니다. 이미 공개한 버전은 그대로 두고 수정본은 새 버전으로 배포합니다.
+
 ## 로컬 빌드
 
 Node 24, npm, Rust, Xcode CLI 도구와 Homebrew rg, gh가 필요합니다. Node 버전은 ~/.nvm/versions/node에서 찾습니다.
