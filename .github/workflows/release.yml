@@ -49,6 +49,15 @@ jobs:
           bundle="$RUNNER_TEMP/check/Workbench.app"
           codesign --verify --deep --strict "$bundle"
           test -x "$bundle/Contents/MacOS/Workbench"
+          test -s "$bundle/Contents/Resources/licenses/ripgrep/LICENSE-MIT"
+          rg_bin="$bundle/Contents/MacOS/rg"
+          mkdir "$RUNNER_TEMP/search fixture"
+          (
+            cd "$RUNNER_TEMP/search fixture"
+            echo workbench > "테스트 파일.txt"
+            test "$(env -i PATH=/usr/bin:/bin "$rg_bin" --files --hidden)" = "테스트 파일.txt"
+            test "$(env -i PATH=/usr/bin:/bin "$rg_bin" -n -F -- workbench .)" = "./테스트 파일.txt:1:workbench"
+          )
           test "$(plutil -extract CFBundleShortVersionString raw "$bundle/Contents/Info.plist")" = "${RELEASE_TAG#v}"
           shasum -a 256 "$archive" > "$archive.sha256"
       - name: Publish GitHub Release

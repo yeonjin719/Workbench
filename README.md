@@ -98,7 +98,7 @@ curl -fsSL https://raw.githubusercontent.com/yeonjin719/Workbench/main/install.s
 
 ## 버전별 설치
 
-[GitHub Releases](https://github.com/yeonjin719/Workbench/releases)에서 원하는 버전의 `Workbench-vX.Y.Z-macOS-arm64.zip`을 받습니다. Apple Silicon Mac용이며 ad hoc 서명만 적용해 Apple 공증은 받지 않았습니다. 기존 앱을 종료하고 ZIP을 풀어 `Workbench.app`을 `~/Applications`에 옮깁니다. 검색과 PR 기능에는 Homebrew의 rg와 gh가 필요합니다.
+[GitHub Releases](https://github.com/yeonjin719/Workbench/releases)에서 원하는 버전의 `Workbench-vX.Y.Z-macOS-arm64.zip`을 받습니다. Apple Silicon Mac용이며 ad hoc 서명만 적용해 Apple 공증은 받지 않았습니다. 기존 앱을 종료하고 ZIP을 풀어 `Workbench.app`을 `~/Applications`에 옮깁니다. v1.1.1부터 앱은 파일 목록과 내용 검색에 ripgrep(`rg`)을 내장합니다. v1.0.0과 v1.1.0에서는 `brew install ripgrep`이 필요합니다. PR 기능은 별도로 GitHub CLI(`gh`)를 설치하세요.
 
 다운로드한 폴더에서 같은 릴리스의 `.sha256` 파일로 무결성을 확인할 수 있습니다.
 
@@ -127,7 +127,7 @@ tag=$(npm --silent version patch) && git push --atomic origin main "refs/tags/$t
 
 ## 로컬 빌드
 
-Node 24, npm, Rust, Xcode CLI 도구와 Homebrew rg, gh가 필요합니다. Node 버전은 ~/.nvm/versions/node에서 찾습니다.
+Node 24, npm, Rust와 Xcode CLI 도구가 필요합니다. 첫 빌드에서 공식 ripgrep 아카이브를 내려받아 SHA-256을 확인하고 실행 파일과 라이선스를 앱에 포함합니다. Node 버전은 ~/.nvm/versions/node에서 찾습니다.
 
 ```sh
 npm ci

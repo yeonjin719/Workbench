@@ -19,4 +19,5 @@ cat > "$app/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 cp src-tauri/icons/Workbench.icns "$app/Resources/Workbench.icns"
+bash scripts/bundle-ripgrep.sh "$app"
 codesign --force --sign - "$bundle"

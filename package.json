@@ -1,6 +1,6 @@
 {
   "name": "workbench",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "",
   "scripts": {
     "version": "node scripts/version.mjs --sync && git add src-tauri/Cargo.toml src-tauri/Cargo.lock",

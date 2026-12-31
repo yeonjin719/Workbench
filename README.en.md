@@ -28,7 +28,7 @@ New installs go to `~/Applications`. If the only existing copy is in `/Applicati
    ```
 
 3. Quit any running copy, unzip the archive, and move `Workbench.app` to `~/Applications`.
-4. Install ripgrep (`rg`) and GitHub CLI (`gh`) via Homebrew for content search and pull requests.
+4. Workbench v1.1.1 and later include ripgrep (`rg`) for file listing and content search. For v1.0.0 and v1.1.0, run `brew install ripgrep`. Install GitHub CLI (`gh`) separately for pull requests.
 
 On first launch, choose a workspace root. Select **기본 위치 사용** to keep using `~/Documents/Workbench`. Workbench creates `CurrentTasks` under the root if needed. You can also select an existing `CurrentTasks` folder directly. Changing the root in Settings takes effect on the next launch and leaves existing files in place.
 
@@ -113,7 +113,7 @@ Right-click a worktree in the sidebar to open the deletion menu. Close running t
 
 ## Build locally
 
-Install Node.js 24, npm, Rust, Xcode Command Line Tools, and Homebrew's `rg` and `gh`. Workbench looks for Node versions in `~/.nvm/versions/node`. Quit the app before rebuilding. Local builds use ad hoc signing without notarization.
+Install Node.js 24, npm, Rust, and Xcode Command Line Tools. The first build downloads the official ripgrep archive, verifies its SHA-256 checksum, and bundles the executable and licenses. Workbench looks for Node versions in `~/.nvm/versions/node`. Quit the app before rebuilding. Local builds use ad hoc signing without notarization.
 
 ```sh
 npm ci

@@ -172,9 +172,18 @@ fn run(dir: &Path, bin: &str, args: &[&str]) -> Result<String> {
 fn run_bytes(dir: &Path, bin: &str, args: &[&str]) -> Result<Vec<u8>> {
     command_output(dir, bin, args, false).map(|(_, bytes)| bytes)
 }
+fn ripgrep(dir: &Path, args: &[&str]) -> Result<String> {
+    let helper = std::env::current_exe().map_err(err)?.with_file_name("rg");
+    if !helper.is_file() {
+        return Err("앱에 내장된 검색 도구(rg)가 없습니다. Workbench를 다시 설치하세요.".into());
+    }
+    // ripgrep exits with 1 for an empty file list or no matches.
+    let (_, bytes) = command_output(dir, helper, args, true)?;
+    String::from_utf8(bytes).map_err(err)
+}
 fn command_output(
     dir: &Path,
-    bin: &str,
+    bin: impl AsRef<std::ffi::OsStr>,
     args: &[&str],
     allow_one: bool,
 ) -> Result<(bool, Vec<u8>)> {
@@ -218,7 +227,7 @@ fn command_output(
     if bytes.len() > 4_000_000 {
         return Err("결과가 4MB를 초과합니다. 검색 범위를 줄이거나 터미널을 이용하세요.".into());
     }
-    if !status.success() && !((allow_one || bin.ends_with("/rg")) && status.code() == Some(1)) {
+    if !status.success() && !(allow_one && status.code() == Some(1)) {
         return Err(format!("{}\n{}", msg, String::from_utf8_lossy(&bytes))
             .trim()
             .to_owned());
@@ -669,9 +678,8 @@ fn op(d: &Path, a: &Value) -> Result<Value> {
                 restore::trash,
             )
         }
-        "files" => run(
+        "files" => ripgrep(
             d,
-            "/opt/homebrew/bin/rg",
             &[
                 "--files",
                 "--hidden",
@@ -688,9 +696,8 @@ fn op(d: &Path, a: &Value) -> Result<Value> {
                 "!.astro",
             ],
         )?,
-        "search" => run(
+        "search" => ripgrep(
             d,
-            "/opt/homebrew/bin/rg",
             &[
                 "--no-heading",
                 "-n",
