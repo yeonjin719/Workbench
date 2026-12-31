@@ -62,7 +62,7 @@ install_workbench() (
   cd "$stage"
   zip="Workbench-$tag-macOS-arm64.zip"
   url="$releases/download/$tag/$zip"
-  echo "Downloading Workbench $tag…"
+  echo "Downloading Workbench ${tag}..."
   fetch "$url.sha256" -o checksum
   expected=$(awk 'NR == 1 { print $1 }' checksum)
   [[ $expected =~ ^[0-9a-fA-F]{64}$ ]] || fail "Invalid SHA-256 file."
