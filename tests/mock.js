@@ -57,6 +57,8 @@ export const invoke = async (cmd, args = {}) => {
       (a.base === "svgA" ? 12 : 24) +
       '"/>'
     );
+  if (a.action === "read" && a.file === "zz-readme.MD")
+    return "# 문서\n\n- [x] 완료\n\n|표|\n|---|\n|값|\n\n<script>bad()</script>";
   if (a.action === "read" && a.file === "zz-preview.svg")
     return '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="32"><rect width="48" height="32" fill="red"/></svg>';
   if (a.action === "createTask") {
@@ -254,7 +256,8 @@ export const invoke = async (cmd, args = {}) => {
         outgoing: "12\t3\tsrc/list.ts\0",
       },
     },
-    files: "style.css\0src/test.tsx\0zz-preview.svg\0src/테스트 image.GIF\0",
+    files:
+      "style.css\0src/test.tsx\0zz-preview.svg\0zz-readme.MD\0src/테스트 image.GIF\0",
     read:
       a.file === "style.css"
         ? ".x {color:#123456; background:rgba(2, 4, 6, 0.3);border-color:hsl(120, 40%, 60%)}"
@@ -334,16 +337,20 @@ export const invoke = async (cmd, args = {}) => {
     },
     image:
       "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
-    commitFiles: ["src/a/foo.ts", "src/b/bar.ts", "img.png", "logo.svg"].map(
-      (file) => ({
-        file,
-        code: "M",
-        old: file === "logo.svg" ? "svgA" : "a",
-        new: file === "logo.svg" ? "svgB" : "b",
-        add: "1",
-        del: "1",
-      }),
-    ),
+    commitFiles: [
+      "src/a/foo.ts",
+      "src/b/bar.ts",
+      "img.png",
+      "logo.svg",
+      "notes.md",
+    ].map((file) => ({
+      file,
+      code: "M",
+      old: file === "logo.svg" ? "svgA" : "a",
+      new: file === "logo.svg" ? "svgB" : "b",
+      add: "1",
+      del: "1",
+    })),
     content:
       a.base === "b".repeat(40)
         ? "last review"

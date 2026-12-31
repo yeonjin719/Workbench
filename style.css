@@ -1664,28 +1664,42 @@ dialog label {
 .commitText b {
   color: var(--mint);
 }
-.editor:has(> .svgTools) {
+.editor:has(> .previewTools) {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr);
 }
-.editor:has(.svgTools [data-id="svgSplit"].active) {
+.editor:has(.previewTools [data-id="previewSplit"].active) {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
-.svgTools {
+.previewTools {
   grid-column: 1 / -1;
   height: 38px;
   padding: 0 8px;
   font-size: 13px;
 }
-.svgTools button:last-child {
+.previewTools button:not([data-id]) {
   margin-left: auto;
 }
-.svgPane {
+.previewPane {
   order: 1;
   border-left: 1px solid var(--line);
 }
-.svgPane figure {
+.previewPane.documents {
+  display: flex;
+}
+.documents > article {
+  flex: 1;
+  min-width: 0;
+  max-width: 960px;
+  margin-inline: auto;
+  font-size: 15px;
+  padding: 22px clamp(16px, 3vw, 40px);
+}
+.documents > article + article {
+  border-left: 1px solid var(--line);
+}
+.previewPane figure {
   min-height: 0;
 }
 #svgPreview {
@@ -1700,14 +1714,14 @@ dialog label {
   grid-column: 1 / -1;
 }
 #svgFigures img,
-.svgPane img,
+.previewPane img,
 .editor .imagePair figure:only-child img {
   width: 100%;
   height: calc(100% - 40px);
   object-fit: contain;
 }
 #svgFigures.light img,
-.svgPane.light img {
+.previewPane.light img {
   background: white;
 }
 .svgAttachment {

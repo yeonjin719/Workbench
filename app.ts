@@ -38,6 +38,7 @@ import { oneDark } from "@codemirror/theme-one-dark";
 import { language } from "./colors";
 import { tree } from "./tree";
 import {
+  markdown,
   sidebarPRs,
   clearStatuses,
   trimReviews,
@@ -1292,7 +1293,6 @@ async function files(token: number) {
       open(tabs[+id.slice(1)]);
     });
     if (image) return images(parent, original);
-    const updateSvg = isSvg(file) ? svgPane(parent, original) : undefined;
     const editor = new EditorView({
       doc: original,
       parent,
@@ -1303,10 +1303,11 @@ async function files(token: number) {
         EditorView.updateListener.of((u) => {
           if (!u.docChanged) return;
           $(".tabs .active").classList.toggle("warn", !!dirty());
-          updateSvg?.(u.view);
+          updatePreview?.(u.view);
         }),
       ],
     });
+    const updatePreview = previewPane(parent, file, [original], !!line);
     view = editor;
     opened = { editor, original, file, dir: r.dir };
     const n = line || +localStorage["line" + r.dir + file] || 1;
@@ -1329,28 +1330,64 @@ async function save() {
   if (opened === doc) $(".tabs .active").classList.toggle("warn", !!dirty());
   toast("저장했습니다");
 }
-function svgPane(parent: HTMLElement, ...sources: string[]) {
+function previewPane(
+  parent: HTMLElement,
+  file: string,
+  sources: string[],
+  jumpToLine = false,
+) {
+  const documentView = /\.(md|markdown)$/i.test(file);
+  if (!documentView && !isSvg(file)) return;
   const diff = sources.length === 2;
   const tools = document.createElement("nav");
-  tools.className = "svgTools";
-  tools.setAttribute("aria-label", "SVG 보기 방식");
+  tools.className = "previewTools";
+  tools.setAttribute("aria-label", "보기 방식");
+  const previewLabel = documentView ? "문서" : "미리보기";
+  const compareLabel = documentView ? "문서 비교" : "이미지 비교";
   tools.innerHTML =
-    btn("svgCode", "코드") +
-    (diff ? "" : btn("svgSplit", "나란히")) +
-    btn("svgImage", diff ? "이미지 비교" : "미리보기");
-  const background = document.createElement("button");
-  background.textContent = "밝은 배경";
-  tools.append(background);
+    btn("previewCode", "코드") +
+    (diff ? "" : btn("previewSplit", "나란히")) +
+    btn("previewOnly", diff ? compareLabel : previewLabel);
   const pane = document.createElement("section");
-  pane.className = "svgPane";
-  parent.append(tools, pane);
-  background.onclick = () => {
-    background.textContent = pane.classList.toggle("light")
-      ? "어두운 배경"
-      : "밝은 배경";
-  };
+  pane.className = "previewPane";
+  parent.prepend(tools, pane);
+  const background = document.createElement("button");
+  if (documentView) {
+    pane.classList.add("documents");
+    pane.onclick = (e) => {
+      const link = (e.target as Element).closest("a");
+      if (!link) return;
+      e.preventDefault();
+      const href = link.getAttribute("href");
+      if (!href) return;
+      if (/^https?:\/\//.test(href)) void api("", "link", { text: href });
+      else void copy(href);
+    };
+  } else {
+    background.textContent = "밝은 배경";
+    tools.append(background);
+    background.onclick = () => {
+      background.textContent = pane.classList.toggle("light")
+        ? "어두운 배경"
+        : "밝은 배경";
+    };
+  }
   function render() {
     if (pane.hidden || !pane.isConnected) return;
+    if (documentView) {
+      sources.forEach((text, i) => {
+        const article = pane.children[i] || document.createElement("article");
+        article.className = "md";
+        const heading = diff
+          ? "<small>" + (i ? "변경 후" : "변경 전") + "</small>"
+          : "";
+        article.innerHTML =
+          heading +
+          (markdown(text) || '<p class="muted">표시할 내용이 없습니다.</p>');
+        if (!article.isConnected) pane.append(article);
+      });
+      return;
+    }
     images(
       pane,
       ...sources.map(
@@ -1371,12 +1408,13 @@ function svgPane(parent: HTMLElement, ...sources: string[]) {
     const code = parent.querySelector<HTMLElement>(
       ":scope > .cm-editor, :scope > .cm-mergeView",
     );
-    if (code) code.hidden = mode === "svgImage";
-    background.hidden = pane.hidden = mode === "svgCode";
+    if (code) code.hidden = mode === "previewOnly";
+    background.hidden = pane.hidden = mode === "previewCode";
     if (!pane.childElementCount) render();
   }
   bind(tools, select);
-  select(diff ? "svgCode" : "svgSplit");
+  const initial = documentView ? "previewOnly" : "previewSplit";
+  select(diff || jumpToLine ? "previewCode" : initial);
   let timer = 0;
   return (editor: EditorView) => {
     clearTimeout(timer);
@@ -1399,7 +1437,6 @@ function drawDiff(
   const parent = $(".editor");
   parent.replaceChildren();
   if (isImage(file)) return images(parent, left, right);
-  if (isSvg(file)) svgPane(parent, left, right);
   const rightActions = codeActions(r.dir, file, rev, showMenu);
   const ext = [
     ...extensions(file),
@@ -1429,6 +1466,7 @@ function drawDiff(
           }),
         ],
       });
+  previewPane(parent, file, [left, right]);
   if (view instanceof MergeView)
     diffDivider(view.a.dom.parentElement!, view.b.dom.parentElement!);
 }

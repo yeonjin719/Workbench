@@ -417,13 +417,19 @@ setTimeout(async () => {
     ok(".imagePair figure+figure img");
     find('#paths [data-id="3"]').click();
     await wait();
-    find('[data-id="svgImage"]').click();
-    const pair = [...document.querySelectorAll(".svgPane img")];
+    find('[data-id="previewOnly"]').click();
+    const pair = [...document.querySelectorAll(".previewPane img")];
     await Promise.all(pair.map((img) => img.decode()));
     if (pair.map((img) => img.naturalWidth).join() !== "12,24")
       throw Error("SVG diff");
-    find('[data-id="svgCode"]').click();
-    ok(".svgPane[hidden]");
+    find('[data-id="previewCode"]').click();
+    ok(".previewPane[hidden]");
+    find('#paths [data-id="4"]').click();
+    await wait();
+    find('[data-id="previewOnly"]').click();
+    ok(".documents article + article");
+    if (!find(".documents").textContent.includes("변경 후"))
+      throw Error("markdown diff");
     await step("pr");
     await step("prFiles");
     ok(".prStats .row .statBar");
@@ -718,11 +724,11 @@ setTimeout(async () => {
       .find((b) => b.textContent.includes("zz-preview.svg"))
       .click();
     await wait();
-    ok('[data-id="svgSplit"].active');
-    await find(".svgPane img").decode();
+    ok('[data-id="previewSplit"].active');
+    await find(".previewPane img").decode();
     const svgEditor = EditorView.findFromDOM(find(".cm-content"));
     const codeBox = svgEditor.dom.getBoundingClientRect();
-    const previewBox = find(".svgPane").getBoundingClientRect();
+    const previewBox = find(".previewPane").getBoundingClientRect();
     if (
       !codeBox.width ||
       !previewBox.width ||
@@ -735,9 +741,9 @@ setTimeout(async () => {
       changes: { from: widthAt, to: widthAt + 2, insert: "72" },
     });
     await new Promise((resolve) => setTimeout(resolve, 200));
-    await find(".svgPane img").decode();
-    if (find(".svgPane img").naturalWidth !== 72) throw Error("live SVG");
-    find('[data-id="svgImage"]').click();
+    await find(".previewPane img").decode();
+    if (find(".previewPane img").naturalWidth !== 72) throw Error("live SVG");
+    find('[data-id="previewOnly"]').click();
     if (svgEditor.dom.offsetWidth || find("#svgPreview[open]"))
       throw Error(
         "inline SVG " +
@@ -745,13 +751,13 @@ setTimeout(async () => {
             svgEditor.dom.offsetWidth,
             svgEditor.dom.hidden,
             svgEditor.dom.parentElement.className,
-            find(".svgTools .active").dataset.id,
+            find(".previewTools .active").dataset.id,
             !!find("#svgPreview[open]"),
           ],
       );
-    find(".svgTools button:last-child").click();
-    ok(".svgPane.light");
-    find('[data-id="svgCode"]').click();
+    find(".previewTools button:last-child").click();
+    ok(".previewPane.light");
+    find('[data-id="previewCode"]').click();
     if (
       !svgEditor.dom.offsetWidth ||
       !svgEditor.state.sliceDoc().includes("72")
@@ -760,6 +766,27 @@ setTimeout(async () => {
     svgEditor.dispatch({
       changes: { from: 0, to: svgEditor.state.doc.length, insert: originalSvg },
     });
+    Array.from(document.querySelectorAll("#results button"))
+      .find((b) => b.textContent.includes("zz-readme.MD"))
+      .click();
+    await wait();
+    ok(".documents .md h1");
+    ok(".documents table td");
+    ok(".editor .cm-editor[hidden]");
+    if (
+      find(".documents script") ||
+      !find(".documents").textContent.includes("☑")
+    )
+      throw Error("markdown rendering");
+    find('[data-id="previewSplit"]').click();
+    const mdEditor = EditorView.findFromDOM(find(".cm-content"));
+    mdEditor.dispatch({ changes: { from: 2, insert: "새 " } });
+    await new Promise((r) => setTimeout(r, 200));
+    if (find(".documents h1").textContent !== "새 문서")
+      throw Error("markdown update");
+    find('[data-id="previewCode"]').click();
+    ok(".documents[hidden]");
+    mdEditor.dispatch({ changes: { from: 2, to: 4 } });
     find("#results button").click();
     await new Promise((r) => setTimeout(r, 100));
     if (document.querySelectorAll(".swatch").length !== 3)

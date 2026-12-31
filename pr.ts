@@ -200,7 +200,7 @@ const renderer = new Renderer();
 renderer.checkbox = ({ checked }) => (checked ? "☑ " : "☐ ");
 renderer.image = ({ href, text }) =>
   '<a href="' + esc(href) + '">' + esc(text || "첨부 이미지") + " ↗</a>";
-function markdown(body: string) {
+export function markdown(body: string) {
   const parsed = marked.parse(body || "", {
     async: false,
     breaks: true,
