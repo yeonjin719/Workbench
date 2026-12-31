@@ -1,0 +1,7 @@
+.next/
+out/
+
+.preview/
+public/workbench/
+.vercel/
+.env*

@@ -1,6 +1,12 @@
 # Workbench
 
-macOS용 개인 개발 도구. 실행본은 `~/Applications/Workbench.app`에 둡니다. 처음 실행하면 루트 폴더를 선택합니다. 기존 위치를 계속 쓰려면 **기본 위치 사용**(`~/Documents/Workbench`)을 누르세요. 선택한 루트 아래에 `CurrentTasks`가 없으면 자동으로 만듭니다. 기존 `CurrentTasks`를 직접 선택해도 됩니다.
+**한국어** · [English](README.en.md)
+
+![Git 브랜치로 연결된 작업 폴더와 코드 변경 내역, 터미널](docs/images/workbench.png)
+
+Workbench는 Git 워크트리별 변경 사항을 검토하고, GitHub PR에 답글을 달고, 터미널을 사용할 수 있는 macOS용 개인 개발 도구입니다. 실행본은 `~/Applications/Workbench.app`에 둡니다.
+
+처음 실행하면 루트 폴더를 선택합니다. 기존 위치를 계속 쓰려면 **기본 위치 사용**(`~/Documents/Workbench`)을 누르세요. 선택한 루트 아래에 `CurrentTasks`가 없으면 자동으로 만듭니다. 기존 `CurrentTasks`를 직접 선택해도 됩니다.
 
 `CurrentTasks` 아래의 TASK.md와 Git 폴더, .code-workspace를 읽고 루트 밖을 가리키는 링크는 제외합니다. 왼쪽 아래 설정에서 루트를 변경하면 다음 실행부터 적용됩니다. 기존 파일은 이동하지 않습니다.
 
@@ -75,6 +81,35 @@ macOS용 개인 개발 도구. 실행본은 `~/Applications/Workbench.app`에 �
 - 실제 병합 중에는 Git이 충돌을 기록한 시점의 결과를 표시합니다. 창을 닫아도 병합은 취소되지 않습니다. develop에서 ‘병합 충돌 확인’을 누르거나 작업 브랜치에서 ‘develop 병합’을 다시 누르면 미해결 목록을 볼 수 있습니다.
 - ‘Codex 해결 요청 복사’는 작업 위치, 비교한 커밋, 충돌 파일 목록을 클립보드에 복사합니다. 자동 전송하지 않습니다.
 - ‘병합 취소’는 실제 충돌 상태에서만 표시합니다. 확인 후 대상, 커밋, 충돌 목록과 AUTO_MERGE 대비 작업 파일 및 스테이징 상태를 다시 확인하고 git merge --abort를 실행합니다. 기준을 확인할 수 없거나 수정이 감지되면 중단합니다. 병합 전에 최신화한 develop과 브랜치 전환은 유지됩니다.
+
+## 버전별 설치
+
+[GitHub Releases](https://github.com/yeonjin719/Workbench/releases)에서 원하는 버전의 `Workbench-vX.Y.Z-macOS-arm64.zip`을 받습니다. Apple Silicon Mac용이며 ad hoc 서명만 적용해 Apple 공증은 받지 않았습니다. 기존 앱을 종료하고 ZIP을 풀어 `Workbench.app`을 `~/Applications`에 옮깁니다. 검색과 PR 기능에는 Homebrew의 rg와 gh가 필요합니다.
+
+다운로드한 폴더에서 같은 릴리스의 `.sha256` 파일로 무결성을 확인할 수 있습니다.
+
+```sh
+shasum -a 256 -c Workbench-v1.0.0-macOS-arm64.zip.sha256
+```
+
+## 이슈와 PR
+
+[새 이슈](https://github.com/yeonjin719/Workbench/issues/new/choose)에서 기능 제안, 버그 신고, 유지보수 작업 중 하나를 선택합니다. 기능 제안에는 `enhancement`, 버그 신고에는 `bug` 라벨이 붙습니다.
+
+- 영어 지원과 Claude 지원처럼 따로 배포할 수 있는 기능은 이슈를 각각 만듭니다. 여러 PR이 필요하면 완료 조건을 체크리스트로 나눕니다.
+- 예를 들어 영어 지원 이슈가 #12라면 메뉴만 번역한 PR 본문에 `Refs #12`를 적고, 병합 후 해당 조건을 체크합니다. 모든 조건을 충족하는 마지막 PR에는 `Closes #12`를 적으면 `main`에 병합될 때 이슈가 닫힙니다.
+
+## 새 버전 배포
+
+변경 사항을 커밋한 뒤 최신 main에서 아래 명령을 실행합니다. 버그 수정은 patch, 기능 추가는 minor, 호환성이 깨지는 변경은 major를 사용합니다.
+
+```sh
+git switch main
+git pull --ff-only origin main
+tag=$(npm --silent version patch) && git push --atomic origin main "refs/tags/$tag"
+```
+
+`npm version`이 package.json과 npm 및 Rust 버전 파일을 함께 갱신하고 커밋과 태그를 만듭니다. 태그를 푸시하면 [GitHub Actions](https://github.com/yeonjin719/Workbench/actions/workflows/release.yml)에서 버전 확인, 빌드, 테스트, ZIP 및 서명 검증을 거쳐 릴리스를 공개합니다. 이미 공개한 버전은 그대로 두고 수정본은 새 버전으로 배포합니다.
 
 ## 로컬 빌드
 
