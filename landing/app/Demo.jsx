@@ -85,7 +85,7 @@ export default function Demo({ t }) {
             key={session}
             title="Workbench · 한국어"
             sandbox="allow-scripts"
-            src="/workbench/index.html"
+            src="/workbench/"
             loading="lazy"
             width="1480"
             height={height}
