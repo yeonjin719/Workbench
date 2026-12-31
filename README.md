@@ -1,6 +1,10 @@
 # Workbench
 
-macOS용 개인 개발 도구. 실행본은 `~/Applications/Workbench.app`에 둡니다. 작업은 `~/Documents/Workbench/CurrentTasks` 아래의 TASK.md와 Git 폴더, .code-workspace를 읽습니다. Workbench 디렉터리를 벗어나는 링크는 제외합니다.
+**한국어** · [English](README.en.md)
+
+![Git 브랜치로 연결된 작업 폴더와 코드 변경 내역, 터미널](docs/images/workbench.png)
+
+Workbench는 Git 워크트리별 변경 사항을 검토하고, GitHub PR에 답글을 달고, 터미널을 사용할 수 있는 macOS용 개인 개발 도구입니다. 실행본은 `~/Applications/Workbench.app`에 둡니다. 작업은 `~/Documents/Workbench/CurrentTasks` 아래의 TASK.md와 Git 폴더, .code-workspace를 읽습니다. Workbench 디렉터리를 벗어나는 링크는 제외합니다.
 
 - 변경 탭은 기본적으로 현재 워크트리의 변경만 표시합니다. 비교 기준에서 업무 전체를 선택하면 같은 업무의 모든 변경을 볼 수 있습니다. 상단에서 미커밋과 브랜치 변경을 전환합니다. 두 보기 모두 파일을 트리로 표시하고 마지막으로 검토한 파일을 각각 복원합니다. 브랜치 변경은 기준 브랜치와의 공통 조상부터 HEAD까지 비교합니다. 검토 기준점은 현재 폴더의 미커밋 파일을 세션 메모리에 저장합니다. 커밋하거나 스테이징 구성이 바뀌면 다시 저장하세요.
 - 상단 PR 상태 옆 ↗로 GitHub를 엽니다. PR 리뷰는 현재 브랜치의 GitHub origin을 gh로 조회합니다. 2분 이내 조회 결과를 재사용하며 새로고침으로 갱신할 수 있습니다. 승인 상태는 원격 PR 기준입니다. 리뷰 50건, 일반 댓글 30건, 각 코드 대화의 최근 댓글 15건을 표시합니다.
