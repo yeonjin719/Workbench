@@ -8,7 +8,7 @@
   <body>
     <aside>
       <header>
-        <strong class="brand">W</strong><b>Workbench</b
+        <img src="brand.png" class="brand" alt="" /><b>Workbench</b
         ><span class="grow"></span
         ><button
           id="createTask"
@@ -39,6 +39,7 @@
     <main>
       <header id="top"></header>
       <nav id="nav"></nav>
+      <div id="waitingChats" role="status" hidden></div>
       <section id="work"></section>
       <div id="resize"></div>
       <div id="dock">
@@ -51,16 +52,7 @@
       <header>
         <strong>Codex</strong
         ><small class="grow ellipsis" id="chatRepo"></small>
-        <button id="newChat">새 대화</button
-        ><button
-          id="hideChat"
-          aria-label="Codex 접기"
-          title="Codex 접기"
-        ></button>
-      </header>
-      <nav>
-        <select id="chatSelect" aria-label="대화 선택"></select
-        ><button
+        <button
           id="renameChat"
           aria-label="대화 이름 변경"
           title="Workbench 대화 이름 변경"
@@ -70,6 +62,26 @@
           title="대화 새로고침"
           aria-label="대화 새로고침"
         ></button>
+        <button id="newChat">새 대화</button><button id="expandChat"></button
+        ><button
+          id="hideChat"
+          aria-label="Codex 접기"
+          title="Codex 접기"
+        ></button>
+      </header>
+      <nav>
+        <button id="chatList" title="대화 찾기" aria-label="대화 찾기"></button>
+        <button
+          id="prevChat"
+          title="이전 세션 (Ctrl Shift Tab)"
+          aria-label="이전 세션"
+        ></button>
+        <div id="chatTabs" aria-label="열린 세션"></div>
+        <button
+          id="nextChat"
+          title="다음 세션 (Ctrl Tab)"
+          aria-label="다음 세션"
+        ></button>
       </nav>
       <section id="chatLog" aria-label="대화 기록"></section>
       <section id="chatLive" hidden></section>
@@ -78,14 +90,8 @@
         ><button class="primary" id="resumeChat" hidden>이어가기</button>
       </div>
       <div id="chatDraft" hidden>
-        <input
-          id="chatFiles"
-          type="file"
-          accept="image/png,image/jpeg,image/webp,image/gif"
-          multiple
-          hidden
-        />
-        <div id="chatImages" aria-label="첨부 이미지" hidden></div>
+        <input id="chatFiles" type="file" multiple hidden />
+        <div id="chatAttachments" aria-label="첨부 파일" hidden></div>
         <textarea
           aria-label="Codex 메시지"
           placeholder="Codex에 메시지 보내기"
@@ -96,9 +102,9 @@
         ></textarea>
         <div class="row">
           <button
-            id="attachImages"
-            aria-label="이미지 첨부"
-            title="이미지 첨부 · ⌘V 또는 드래그"
+            id="attachFiles"
+            aria-label="파일 첨부"
+            title="파일 첨부 · ⌘V 또는 드래그 · 최대 6개, 합계 20MB"
           ></button>
           <small class="grow">Enter 전송 · ⇧Enter 줄바꿈</small>
           <button id="clearDraft">지우기</button>
@@ -145,8 +151,22 @@
           ><input type="checkbox" id="notifyDone" /> Codex 작업 완료 시 macOS
           알림</label
         >
+        <label
+          ><input type="checkbox" id="pinWaiting" /> Codex 선택·승인 요청 고정
+          알림</label
+        >
         <nav><button class="primary">닫기</button></nav>
       </form>
+    </dialog>
+    <dialog id="svgPreview" aria-labelledby="svgTitle">
+      <form method="dialog">
+        <header>
+          <strong id="svgTitle" class="ellipsis grow"></strong>
+          <button type="button" id="svgBackground">밝은 배경</button>
+          <button>닫기</button>
+        </header>
+      </form>
+      <section id="svgFigures"></section>
     </dialog>
     <dialog id="myPRs"></dialog>
     <dialog id="ask">
@@ -160,6 +180,19 @@
         </nav>
       </form>
     </dialog>
+    <dialog id="chatPicker" aria-label="대화 찾기">
+      <header>
+        <input
+          type="search"
+          id="chatSearch"
+          placeholder="대화 제목이나 폴더 검색"
+          aria-label="대화 검색"
+          autofocus
+        /><button id="closePicker">닫기</button>
+      </header>
+      <section id="chatChoices"></section>
+    </dialog>
+    <div id="chatAlerts" aria-live="polite"></div>
     <div id="toast" role="status" hidden></div>
     <script src="app.js"></script>
   </body>

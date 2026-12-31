@@ -139,17 +139,14 @@ button.active,
 nav button {
   color: var(--muted);
 }
-button.primary,
-.brand {
+button.primary {
   background: var(--mint);
   color: #0b2d25;
   font-weight: 700;
 }
 .brand {
-  font: 900 17px/26px -apple-system;
-  width: 26px;
-  text-align: center;
-  border-radius: 7px;
+  width: 36px;
+  height: 36px;
 }
 input,
 select,
@@ -1653,6 +1650,60 @@ dialog label {
 .commitText b {
   color: var(--mint);
 }
+.editor:has(> .svgTools) {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+}
+.editor:has(.svgTools [data-id="svgSplit"].active) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.svgTools {
+  grid-column: 1 / -1;
+  height: 38px;
+  padding: 0 8px;
+  font-size: 13px;
+}
+.svgTools button:last-child {
+  margin-left: auto;
+}
+.svgPane {
+  order: 1;
+  border-left: 1px solid var(--line);
+}
+.svgPane figure {
+  min-height: 0;
+}
+#svgPreview {
+  width: min(900px, 90vw);
+  padding: 0;
+}
+#svgFigures {
+  height: min(65vh, 640px);
+}
+.imagePair figure:only-child {
+  min-height: 0;
+  grid-column: 1 / -1;
+}
+#svgFigures img,
+.svgPane img,
+.editor .imagePair figure:only-child img {
+  width: 100%;
+  height: calc(100% - 40px);
+  object-fit: contain;
+}
+#svgFigures.light img,
+.svgPane.light img {
+  background: white;
+}
+.svgAttachment {
+  display: flex;
+  flex: none;
+}
+#chatAttachments .svgAttachment button:first-child:hover {
+  border-color: var(--mint);
+  color: var(--mint);
+}
 .imagePair {
   height: 100%;
   display: grid;
@@ -1759,14 +1810,177 @@ dialog label {
   max-width: 52vw;
   overflow: hidden;
 }
-#chatPanel header,
-#chatPanel nav {
-  padding: 0 12px;
-  gap: 6px;
+#chatPanel header {
+  padding-inline: 8px;
+  gap: 2px;
 }
-#chatPanel nav select {
-  flex: 1;
+#chatPanel header strong {
+  margin-right: 5px;
+}
+#chatPanel.expanded {
+  position: fixed;
+  inset: 0;
+  width: 100% !important;
   max-width: none;
+  z-index: 8;
+  border: 0;
+}
+#chatPanel.expanded #chatLog {
+  padding: 24px max(24px, (100% - 920px)/2);
+  font-size: 16px;
+}
+#chatPanel nav {
+  height: 56px;
+  padding-inline: 6px;
+  gap: 2px;
+  overflow: hidden;
+}
+#chatPanel header button,
+#chatPanel nav > button {
+  padding-inline: 5px;
+}
+#chatList {
+  font-size: 12px;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+}
+#chatTabs {
+  flex: 1;
+  display: flex;
+  container-type: inline-size;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+#chatTabs::-webkit-scrollbar {
+  display: none;
+}
+#chatTabs:empty::after {
+  content: "대화 찾기";
+  color: var(--muted);
+  font-size: 13px;
+}
+.chatTab {
+  display: flex;
+  align-items: center;
+  flex: 1 0 164px;
+  max-width: 238px;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #1b2028;
+}
+@container (width < 455px) {
+  .chatTab {
+    flex-basis: calc(50% - 2px);
+    max-width: none;
+  }
+}
+.chatTab:has([aria-pressed="true"]) {
+  box-shadow: inset 0 -2px var(--mint);
+  background: var(--active);
+}
+.chatTab button:first-child,
+#chatChoices button {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+}
+.chatTab button:first-child {
+  padding: 5px 7px;
+  font-size: 13px;
+  flex: 1;
+}
+.chatTab [data-key] small::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  margin: 0 5px 1px 0;
+}
+#chatPanel [data-state="waiting"] small {
+  color: var(--hot);
+}
+#chatPanel [data-state="error"] small {
+  color: #ffa0ab;
+}
+.chatTab [data-state="running"] small::before {
+  background: #81bdff;
+}
+.chatTab [data-state="done"] small::before {
+  background: var(--mint);
+}
+.chatTab button + button {
+  padding: 4px;
+  color: var(--muted);
+}
+.chatTab button[aria-pressed="true"],
+.chatTab button:hover {
+  color: var(--mint);
+}
+#chatPicker {
+  padding: 0;
+  width: min(580px, 90vw);
+}
+#chatPicker header {
+  height: 62px;
+}
+#chatChoices {
+  padding: 10px;
+  max-height: 62vh;
+}
+#chatChoices h4 {
+  margin: 10px 8px 4px;
+  color: var(--mint);
+  font-size: 12px;
+}
+#chatChoices button {
+  padding: 9px;
+}
+#waitingChats {
+  flex: none;
+  max-height: 110px;
+  display: grid;
+  gap: 4px;
+  padding: 5px 10px;
+  overflow: auto;
+  border-bottom: 1px solid var(--line);
+}
+#waitingChats button {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--hot);
+  background: #372c20;
+  font-size: 13px;
+}
+#waitingChats button:hover {
+  background: #493723;
+}
+#preferences label:has(input[type="checkbox"]) {
+  display: block;
+  margin-block: 10px;
+}
+#chatAlerts {
+  position: fixed;
+  right: 18px;
+  top: 16px;
+  z-index: 15;
+  display: grid;
+  gap: 6px;
+  max-width: 420px;
+}
+#chatAlerts button {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: #203833;
+  border-color: #417764;
+  color: var(--mint);
+  padding: 12px;
 }
 #chatPanel small {
   font-size: 12px;
@@ -1947,24 +2161,32 @@ button[popovertarget]:has(+ :popover-open) {
     display: block;
   }
 }
-#chatImages {
+#chatAttachments {
   display: flex;
   gap: 8px;
   overflow-x: auto;
   padding-bottom: 9px;
 }
-#chatImages button {
+#chatAttachments button {
   background: #242c36;
   padding: 4px 7px 4px 4px;
   gap: 6px;
   font-size: 18px;
   color: var(--muted);
 }
-#chatImages button:hover {
+#chatAttachments button .ellipsis {
+  max-width: 150px;
+  color: #dee4eb;
+  font-size: 13px;
+}
+#chatAttachments button:has(span) {
+  padding: 8px;
+}
+#chatAttachments button:hover {
   color: #ffa0ab;
   border-color: #ca8086;
 }
-#chatImages img {
+#chatAttachments img {
   width: 58px;
   height: 52px;
   object-fit: contain;

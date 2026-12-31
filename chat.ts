@@ -1,5 +1,16 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
-import { $, ask, api, divider, icon, toast, type Repo } from "./ui";
+import {
+  $,
+  ask,
+  api,
+  divider,
+  icon,
+  isSvg,
+  previewSvg,
+  toast,
+  type Repo,
+} from "./ui";
 import { startChat } from "./terminal";
 
 type Thread = { id: string; title: string; updated: number };
@@ -11,15 +22,16 @@ type History = {
 type Live = Awaited<ReturnType<typeof startChat>> & {
   thread: string;
   alias?: string;
-  images: Picture[];
+  attachments: Attachment[];
   loading?: boolean;
 };
-type Picture = { name: string; url: string; size: number };
+type Attachment = { name: string; url: string; size: number; image: boolean };
 const panel = $("#chatPanel"),
   log = $("#chatLog"),
   host = $("#chatLive"),
   status = $("#chatActions small");
-const select = document.querySelector<HTMLSelectElement>("#chatSelect")!;
+let choice = "";
+let threads: Thread[] = [];
 const draft = document.querySelector<HTMLTextAreaElement>(
   "#chatDraft textarea",
 )!;
@@ -33,6 +45,7 @@ const labels: Record<string, string> = {
   waiting: "응답 대기",
   error: "오류",
   stopped: "중단",
+  closed: "종료",
 };
 let repo: Repo | undefined,
   stamp = "",
@@ -40,33 +53,303 @@ let repo: Repo | undefined,
   starting = false;
 $("#hideChat").innerHTML = icon("X");
 $("#chatRefresh").innerHTML = icon("RefreshCw");
-const current = () => live.get(select.value);
+const current = () => live.get(choice);
 const alias = (id: string) => localStorage["chatName:" + id];
 $("#renameChat").innerHTML = icon("Pencil");
 $("#renameChat").onclick = async () => {
   const liveSession = current();
-  const id = liveSession ? liveSession.thread : select.value;
+  const id = liveSession ? liveSession.thread : choice;
   if (!liveSession && !id) return;
   const name = await ask(
     "대화 이름 변경",
     id
       ? "Workbench에서만 표시됩니다. 비우면 원래 제목으로 돌아갑니다."
       : "이 실행 탭에만 적용됩니다. Codex에 저장할 제목은 CLI에서 /rename으로 변경하세요.",
-    id ? alias(id) || "" : liveSession?.alias || "",
+    liveSession?.alias || alias(id) || "",
     "저장",
   );
   if (name === null) return;
   if (id) {
+    if (liveSession) liveSession.alias = undefined;
     if (name) localStorage["chatName:" + id] = name.replace(/\s+/g, " ");
     else localStorage.removeItem("chatName:" + id);
   } else if (liveSession) liveSession.alias = name;
   await refresh();
 };
-let recent: { id: string; cwd: string; name?: string } | undefined;
-const external = () => recent?.id === select.value && recent.cwd !== repo?.dir;
-export function openRecent(s: { id: string; cwd: string; name?: string }) {
-  recent = s;
-  if (repo) selected.set(repo.dir, s.id);
+export type ChatTarget = { id: string; cwd: string; name?: string };
+type Activity = ChatTarget & { state: string };
+const tabs = new Map<string, ChatTarget>();
+const listDialog = document.querySelector<HTMLDialogElement>("#chatPicker")!;
+const search = document.querySelector<HTMLInputElement>("#chatSearch")!;
+let activity: Activity[] = [];
+let navigate: (target: ChatTarget) => void;
+let recent: ChatTarget | undefined;
+const external = () => recent?.id === choice && recent.cwd !== repo?.dir;
+const draftKey = () => JSON.stringify([repo?.dir, choice]);
+function liveKey(target: ChatTarget) {
+  return [...live].find(
+    ([, s]) => !s.done && s.r.dir === target.cwd && s.thread === target.id,
+  )?.[0];
+}
+function title(t: ChatTarget) {
+  const s = live.get(t.id);
+  return (
+    s?.alias || alias(s?.thread || t.id) || t.name || "대화 " + t.id.slice(-6)
+  );
+}
+function tabState(t: ChatTarget) {
+  const s = live.get(t.id);
+  if (s?.done) return "closed";
+  return (
+    activity.find((x) => x.id === (s?.thread || t.id) && x.cwd === t.cwd)
+      ?.state || (s ? "running" : "history")
+  );
+}
+function updateTab(button: HTMLButtonElement, t: ChatTarget) {
+  const state = tabState(t);
+  const label = labels[state] || "기록";
+  button.dataset.state = state;
+  button.querySelector("span")!.textContent = title(t);
+  button.querySelector("small")!.textContent =
+    label + " · " + t.cwd.split("/").pop();
+  button.title = title(t) + "\n" + t.cwd + " · " + label;
+}
+function cycleChat(step: number) {
+  const items = [...tabs.values()];
+  if (!items.length) return;
+  const index = items.findIndex((t) => t.id === choice);
+  const start = index < 0 && step < 0 ? 0 : index;
+  navigate(items[(start + step + items.length) % items.length]);
+}
+function renderTabs() {
+  const bar = $("#chatTabs");
+  bar.replaceChildren();
+  $("#prevChat").hidden = $("#nextChat").hidden = tabs.size < 2;
+  $("#chatList").innerHTML = icon("Search") + (tabs.size || "");
+  $("#chatList").title = "대화 찾기 · 열린 세션 " + tabs.size + "개";
+  $("#chatList").setAttribute("aria-label", $("#chatList").title);
+  for (const t of tabs.values()) {
+    const tab = document.createElement("div");
+    tab.className = "chatTab";
+    const button = document.createElement("button");
+    button.dataset.key = t.id;
+    button.setAttribute("aria-pressed", String(t.id === choice));
+    button.innerHTML =
+      '<span class="ellipsis"></span><small class="ellipsis"></small>';
+    updateTab(button, t);
+    button.onclick = () => navigate(t);
+    tab.append(button);
+    if (!live.has(t.id)) {
+      const close = document.createElement("button");
+      close.innerHTML = icon("X");
+      close.title = "탭 닫기";
+      close.setAttribute("aria-label", title(t) + " 탭 닫기");
+      close.onclick = () => {
+        const index = [...tabs.keys()].indexOf(t.id);
+        tabs.delete(t.id);
+        renderTabs();
+        if (choice !== t.id) return;
+        const remaining = [...tabs.values()];
+        const next = remaining[index] || remaining[index - 1];
+        if (next) navigate(next);
+        else {
+          choice = "";
+          display();
+        }
+      };
+      tab.append(close);
+    }
+    bar.append(tab);
+  }
+  bar
+    .querySelector(".chatTab:has([aria-pressed=true])")
+    ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+// CLI approval prompts may only appear in the terminal, not the rollout.
+function needsInput(session: Live) {
+  const buffer = session.x.buffer.active;
+  const lines = Array.from(
+    { length: Math.min(18, session.x.rows) },
+    (_, i) =>
+      buffer
+        .getLine(buffer.baseY + session.x.rows - 1 - i)
+        ?.translateToString(true)
+        .trim() || "",
+  )
+    .reverse()
+    .join(" ");
+  return (
+    /(?:enter to (?:confirm|submit)|press enter to continue)/i.test(lines) &&
+    /(?:esc to (?:cancel|interrupt|go back)|yes, proceed|allow once|tab to (?:add|edit)|select an option)/i.test(
+      lines,
+    )
+  );
+}
+export async function updateTabs(sessions: Activity[]) {
+  await Promise.all(
+    [...live].map(async ([key, s]) => {
+      if (s.done || s.thread || !sessions.some((t) => t.cwd === s.r.dir))
+        return;
+      const id = await invoke<string | null>("live_thread", { id: s.id }).catch(
+        () => null,
+      );
+      if (!id || s.done) return;
+      s.thread = id;
+      const name = sessions.find((t) => t.id === id && t.cwd === s.r.dir)?.name;
+      const tab = tabs.get(key);
+      if (tab && name) tab.name = name;
+    }),
+  );
+  activity = [...sessions];
+  for (const [key, s] of live) {
+    if (s.done || !needsInput(s)) continue;
+    const match = activity.find((t) => t.id === s.thread && t.cwd === s.r.dir);
+    if (match) match.state = "waiting";
+    else
+      activity.push({
+        id: key,
+        cwd: s.r.dir,
+        name: s.alias || s.el.title,
+        state: "waiting",
+      });
+  }
+  for (const button of $("#chatTabs").querySelectorAll<HTMLButtonElement>(
+    "button[data-key]",
+  )) {
+    const t = tabs.get(button.dataset.key!);
+    if (t) updateTab(button, t);
+  }
+  return activity.filter((t) => t.state === "waiting");
+}
+function renderChoices() {
+  const box = $("#chatChoices");
+  box.replaceChildren();
+  const seen = new Set<string>();
+  function group(name: string, items: ChatTarget[]) {
+    const heading = document.createElement("h4");
+    heading.textContent = name;
+    for (const t of items) {
+      if (
+        seen.has(t.id) ||
+        liveKey(t) ||
+        !(title(t) + " " + t.cwd)
+          .toLowerCase()
+          .includes(search.value.toLowerCase().trim())
+      )
+        continue;
+      seen.add(t.id);
+      if (!heading.isConnected) box.append(heading);
+      const row = document.createElement("button");
+      row.className = "wide";
+      if (t.id === choice) {
+        row.classList.add("active");
+        row.setAttribute("aria-current", "true");
+      }
+      const label = document.createElement("span");
+      label.className = "ellipsis";
+      label.textContent = title(t);
+      const meta = document.createElement("small");
+      meta.className = "ellipsis";
+      meta.textContent =
+        (labels[tabState(t)] || "기록") +
+        " · " +
+        t.cwd.replace(/^.*CurrentTasks\//, "") +
+        " · " +
+        t.id.slice(-6);
+      row.append(label, meta);
+      row.title = title(t) + "\n" + t.cwd;
+      row.onclick = () => {
+        listDialog.close();
+        navigate(t);
+      };
+      box.append(row);
+    }
+  }
+  group("열린 세션", [...tabs.values()]);
+  group(
+    "현재 폴더",
+    threads.map((t) => ({ id: t.id, name: t.title, cwd: repo!.dir })),
+  );
+  group("최근 다른 작업", activity);
+  if (!seen.size) box.textContent = "일치하는 대화가 없습니다.";
+}
+function expand(on: boolean) {
+  if (panel.classList.contains("expanded") !== on) {
+    void getCurrentWindow()
+      .setSimpleFullscreen(on)
+      .catch(() => toast("macOS 전체 화면을 전환하지 못했습니다."));
+  }
+  panel.classList.toggle("expanded", on);
+  $(on ? "#chatPanel nav" : "#nav").after($("#waitingChats"));
+  const b = $("#expandChat");
+  b.innerHTML = icon(on ? "Minimize2" : "Maximize2");
+  b.title = on ? "오른쪽 패널로 복귀" : "Codex 전체 화면";
+  b.setAttribute("aria-label", b.title);
+  b.setAttribute("aria-pressed", String(on));
+  for (const node of document.querySelectorAll<HTMLElement>(
+    "body > aside,body > main,body > .divider",
+  ))
+    node.inert = on;
+  renderTabs();
+}
+export function initTabs(open: typeof navigate) {
+  navigate = open;
+  expand(false);
+  $("#expandChat").onclick = () =>
+    expand(!panel.classList.contains("expanded"));
+  $("#prevChat").innerHTML = icon("ChevronLeft");
+  $("#nextChat").innerHTML = icon("ChevronRight");
+  $("#prevChat").onclick = () => cycleChat(-1);
+  $("#nextChat").onclick = () => cycleChat(1);
+  const bar = $("#chatTabs");
+  bar.onwheel = (e) => {
+    if (e.ctrlKey || e.deltaX || bar.scrollWidth <= bar.clientWidth) return;
+    e.preventDefault();
+    bar.scrollLeft += e.deltaY;
+  };
+  $("#chatList").onclick = () => {
+    search.value = "";
+    renderChoices();
+    listDialog.showModal();
+    search.focus();
+    void refresh().then(renderChoices);
+  };
+  $("#closePicker").onclick = () => listDialog.close();
+  search.oninput = renderChoices;
+  search.onkeydown = (e) => {
+    if (e.isComposing) return;
+    const first = $("#chatChoices").querySelector("button");
+    if (e.key === "Enter") first?.click();
+    if (e.key === "ArrowDown") first?.focus();
+  };
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (
+        panel.hidden ||
+        document.querySelector("dialog[open]") ||
+        e.isComposing
+      )
+        return;
+      if (
+        e.key === "Escape" &&
+        panel.classList.contains("expanded") &&
+        !host.contains(e.target as Node)
+      )
+        expand(false);
+      if (e.ctrlKey && e.key === "Tab" && tabs.size > 1) {
+        e.preventDefault();
+        e.stopPropagation();
+        cycleChat(e.shiftKey ? -1 : 1);
+      }
+    },
+    true,
+  );
+}
+export function openRecent(s: ChatTarget) {
+  const key = liveKey(s) || s.id;
+  recent = tabs.get(key) || s;
+  if (repo) selected.set(repo.dir, key);
   if (panel.hidden) fold(false);
   else void refresh();
 }
@@ -77,7 +360,7 @@ function fit() {
 new ResizeObserver(fit).observe(host);
 
 async function history() {
-  const id = select.value;
+  const id = choice;
   if (!id || current() || panel.hidden || starting) return;
   const request = ++ticket;
   try {
@@ -117,13 +400,27 @@ function display() {
   ++ticket;
   stamp = "";
   const s = current();
-  if (repo) selected.set(repo.dir, select.value);
+  if (repo) selected.set(repo.dir, choice);
+  const t = threads.find((t) => t.id === choice);
+  if (choice && !s)
+    tabs.set(
+      choice,
+      recent?.id === choice
+        ? recent
+        : {
+            id: choice,
+            cwd: repo!.dir,
+            name: t?.title || tabs.get(choice)?.name,
+          },
+    );
+  draft.value = drafts.get(draftKey()) || "";
+  renderTabs();
   for (const session of live.values()) session.el.hidden = session !== s;
   log.hidden = !!s;
   host.hidden = !s;
-  $("#renameChat").toggleAttribute("disabled", !select.value);
-  showImages();
-  $("#resumeChat").hidden = !!s || !select.value || external();
+  $("#renameChat").toggleAttribute("disabled", !choice);
+  showAttachments();
+  $("#resumeChat").hidden = !!s || !choice || external();
   $("#chatRepo").textContent = external()
     ? recent!.cwd.split("/").pop()!
     : repo?.name || "작업 폴더 없음";
@@ -141,9 +438,12 @@ function display() {
       $("#resumeChat").textContent = "탭 닫기";
     }
     fit();
-    if (!panel.hidden && !s.done) draft.focus();
+    if (!panel.hidden && !s.done && !listDialog.open) {
+      if (needsInput(s)) s.x.focus();
+      else draft.focus();
+    }
   } else {
-    log.textContent = select.value
+    log.textContent = choice
       ? "대화 불러오는 중…"
       : "이 작업 폴더에 저장된 대화가 없습니다. 새 대화로 시작하세요.";
     void history();
@@ -153,77 +453,110 @@ async function refresh() {
   if (panel.hidden || starting) return;
   const request = ++ticket;
   const dir = repo?.dir || "";
-  const threads = dir
+  const loaded = dir
     ? await api<Thread[]>(dir, "chatThreads").catch((e) => {
         if (request === ticket) toast(e);
         return [];
       })
     : [];
   if (request !== ticket) return;
-  const options = [...live]
-    .filter(([, s]) => s.r.dir === dir)
-    .map(
-      ([key, s]) =>
-        new Option(
-          (s.done ? "종료" : "실행") +
-            " · " +
-            (s.alias || alias(s.thread) || s.el.title),
-          key,
-        ),
-    );
-  for (const t of threads) {
-    const date = new Date(t.updated * 1000).toLocaleDateString() + "  ";
-    const original = t.title || t.id;
-    const option = new Option(date + (alias(t.id) || original), t.id);
-    option.dataset.original = date + original;
-    options.push(option);
-  }
-  if (recent && !options.some((o) => o.value === recent!.id)) {
-    if (!options.length && dir) options.push(new Option("현재 작업 폴더", ""));
-    options.push(
-      new Option(alias(recent.id) || recent.name || recent.cwd, recent.id),
-    );
-  }
-  select.replaceChildren(...options);
+  threads = loaded;
   const last = dir ? selected.get(dir) : recent?.id;
-  if (last && options.some((o) => o.value === last)) select.value = last;
+  const previous = draftKey();
+  const unassigned = !choice;
+  choice =
+    last &&
+    (live.has(last) ||
+      tabs.get(last)?.cwd === dir ||
+      threads.some((t) => t.id === last) ||
+      recent?.id === last)
+      ? last
+      : [...live].find(([, s]) => s.r.dir === dir && !s.done)?.[0] ||
+        threads[0]?.id ||
+        "";
+  if (unassigned && choice && drafts.has(previous) && !drafts.has(draftKey())) {
+    drafts.set(draftKey(), drafts.get(previous)!);
+    drafts.delete(previous);
+  }
   display();
 }
 let sending = false;
 const picker = document.querySelector<HTMLInputElement>("#chatFiles")!;
-const strip = $("#chatImages");
-$("#attachImages").innerHTML = icon("Paperclip");
-$("#attachImages").onclick = () => picker.click();
-function showImages() {
+const strip = $("#chatAttachments");
+$("#attachFiles").innerHTML = icon("Paperclip");
+$("#attachFiles").onclick = () => picker.click();
+function showAttachments() {
   const s = current();
   strip.replaceChildren();
-  strip.hidden = !s?.images.length;
+  strip.hidden = !s?.attachments.length;
   if (!s) return;
-  for (const picture of s.images) {
+  for (const file of s.attachments) {
     const button = document.createElement("button");
-    button.title = picture.name + " 삭제";
+    button.title = file.name + " 첨부 취소";
     button.setAttribute("aria-label", button.title);
-    const img = new Image();
-    img.alt = picture.name;
-    img.src = picture.url;
-    button.append(img, "×");
+    const svg = isSvg(file.name) || file.url.startsWith("data:image/svg+xml");
+    const container = svg ? document.createElement("div") : button;
+    if (svg) {
+      container.className = "svgAttachment";
+      const preview = document.createElement("button");
+      preview.type = "button";
+      preview.title = file.name + " 미리보기";
+      preview.setAttribute("aria-label", preview.title);
+      const thumb = new Image();
+      thumb.alt = file.name;
+      thumb.onerror = () => {
+        preview.textContent = "미리보기 불가";
+      };
+      thumb.src = file.url.replace(
+        /^data:[^,]*,/,
+        "data:image/svg+xml;base64,",
+      );
+      preview.onclick = () => previewSvg(file.name, thumb.src);
+      preview.append(thumb);
+      container.append(preview, button);
+    } else if (file.image) {
+      const img = new Image();
+      img.alt = file.name;
+      img.src = file.url;
+      button.append(img);
+    } else {
+      button.innerHTML = icon("FileText");
+      const name = document.createElement("span");
+      name.className = "ellipsis";
+      name.textContent = file.name;
+      const size = document.createElement("small");
+      size.textContent =
+        file.size >= 1024 * 1024
+          ? (file.size / 1024 / 1024).toFixed(1) + " MB"
+          : Math.ceil(file.size / 1024) + " KB";
+      button.append(name, size);
+    }
+    button.append("×");
     button.onclick = () => {
-      if (sending) return;
-      s.images = s.images.filter((i) => i !== picture);
-      showImages();
+      if (sending || s.loading) return;
+      s.attachments = s.attachments.filter((i) => i !== file);
+      showAttachments();
       renderDraft();
     };
-    strip.append(button);
+    strip.append(container);
   }
 }
-function readImage(file: File): Promise<Picture> {
+function readAttachment(file: File): Promise<Attachment> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject("이미지 읽기 실패");
+    reader.onerror = () => reject(file.name + " 파일을 읽을 수 없습니다.");
     reader.onload = () => {
       const url = String(reader.result);
+      const image = [
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/gif",
+      ].includes(file.type);
+      const item = { name: file.name, url, size: file.size, image };
+      if (!image) return resolve(item);
       const img = new Image();
-      img.onload = () => resolve({ name: file.name, url, size: file.size });
+      img.onload = () => resolve(item);
       img.onerror = () => reject("이미지 형식을 확인하세요.");
       img.src = url;
     };
@@ -236,32 +569,23 @@ async function attach(files: File[]) {
     return toast("새 대화 또는 이어가기로 Codex를 먼저 열어주세요.");
   if (s.loading || sending) return toast("현재 첨부가 끝나면 다시 추가하세요.");
   if (!files.length) return;
-  if (
-    files.some(
-      (f) =>
-        !["image/png", "image/jpeg", "image/webp", "image/gif"].includes(
-          f.type,
-        ),
-    )
-  )
-    return toast("PNG, JPEG, WebP, GIF 이미지를 첨부하세요.");
-  const all = [...s.images, ...files];
+  const all = [...s.attachments, ...files];
   if (
     all.length > 6 ||
     all.some((f) => f.size > 10 * 1024 * 1024) ||
     all.reduce((n, f) => n + f.size, 0) > 20 * 1024 * 1024
   )
     return toast(
-      "이미지 최대 6장 · 한 장 10MB · 합계 20MB까지 첨부할 수 있습니다.",
+      "파일 최대 6개 · 개별 10MB · 합계 20MB까지 첨부할 수 있습니다.",
     );
   s.loading = true;
   renderDraft();
-  const before = s.images;
+  const before = s.attachments;
   try {
-    const loaded = await Promise.all(files.map(readImage));
-    if (!s.done && before === s.images) s.images.push(...loaded);
+    const loaded = await Promise.all(files.map(readAttachment));
+    if (!s.done && before === s.attachments) s.attachments.push(...loaded);
     if (current() === s) {
-      showImages();
+      showAttachments();
       draft.focus();
     }
   } catch (e) {
@@ -343,8 +667,8 @@ function renderDraft() {
     !active ||
     sending ||
     session.loading ||
-    (!session.images.length && !draft.value.trim());
-  $("#attachImages").toggleAttribute(
+    (!session.attachments.length && !draft.value.trim());
+  $("#attachFiles").toggleAttribute(
     "disabled",
     !active || sending || !!session?.loading,
   );
@@ -354,16 +678,16 @@ function renderDraft() {
 function updateDraft() {
   renderDraft();
   if (!repo) return;
-  if (draft.value) drafts.set(repo.dir, draft.value);
-  else drafts.delete(repo.dir);
+  if (draft.value) drafts.set(draftKey(), draft.value);
+  else drafts.delete(draftKey());
 }
 draft.oninput = updateDraft;
 $("#clearDraft").onclick = () => {
   if (sending) return;
   const s = current();
   if (s) {
-    s.images = [];
-    showImages();
+    s.attachments = [];
+    showAttachments();
   }
   draft.value = "";
   updateDraft();
@@ -378,12 +702,12 @@ async function submitDraft(send: boolean) {
   const body = value
     .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "")
     .replaceAll("\n", "\r");
-  if (!body.trim() && !s.images.length) return;
+  if (!body.trim() && !s.attachments.length) return;
   sending = true;
   renderDraft();
   try {
-    const images = s.images.map((image) => image.url);
-    if (images.length) {
+    const attachments = s.attachments.map(({ name, url }) => [name, url]);
+    if (attachments.length) {
       const buffer = s.x.buffer.active;
       for (let row = 0; row < s.x.rows; row++) {
         if (
@@ -394,14 +718,19 @@ async function submitDraft(send: boolean) {
           return toast("Codex 로딩이 끝난 뒤 전송하세요.");
       }
     }
-    await invoke(images.length ? "image_input" : "input", {
+    await invoke(attachments.length ? "attachment_input" : "input", {
       id: s.id,
-      ...(images.length ? { images } : {}),
+      ...(attachments.length ? { attachments } : {}),
       text: (body ? "\x1b[200~" + body + "\x1b[201~" : "") + (send ? "\r" : ""),
     });
-    s.images = [];
-    if (current() === s) showImages();
-    if (current() !== s || draft.value !== value) return;
+    s.attachments = [];
+    if (current() === s) showAttachments();
+    if (current() !== s) {
+      const key = JSON.stringify([s.r.dir, "live:" + s.id]);
+      if (drafts.get(key) === value) drafts.delete(key);
+      return;
+    }
+    if (draft.value !== value) return;
     draft.value = "";
     updateDraft();
     if (send) draft.focus();
@@ -432,9 +761,10 @@ async function launch(id: string) {
   if (!repo || starting || external()) return;
   const target = repo;
   const title = id
-    ? select.selectedOptions[0].dataset.original ||
-      select.selectedOptions[0].text
+    ? threads.find((t) => t.id === id)?.title || recent?.name || id
     : "새 대화";
+  const previous = draftKey();
+  const transfer = !current();
   ++ticket;
   starting = true;
   status.textContent = "Codex 시작 중…";
@@ -444,12 +774,20 @@ async function launch(id: string) {
   try {
     const s = await startChat(target, container, id);
     const key = "live:" + s.id;
-    s.el.title = title + " #" + s.id;
-    live.set(key, Object.assign(s, { thread: id, images: [] }));
+    s.el.title = id ? title : "새 대화 " + s.id;
+    live.set(key, Object.assign(s, { thread: id, attachments: [] }));
     s.el.hidden = true;
+    if (id) tabs.delete(id);
+    tabs.set(key, { id: key, cwd: target.dir, name: s.el.title });
+    if (transfer && drafts.has(previous)) {
+      drafts.set(JSON.stringify([target.dir, key]), drafts.get(previous)!);
+      drafts.delete(previous);
+    }
     selected.set(target.dir, key);
+    renderTabs();
     s.el.addEventListener("finished", () => {
       if (current() === s) display();
+      else renderTabs();
     });
   } catch (e) {
     container.remove();
@@ -462,15 +800,16 @@ async function launch(id: string) {
 $("#newChat").onclick = () => launch("");
 $("#resumeChat").onclick = () => {
   const s = current();
-  if (!s) return launch(select.value);
+  if (!s) return launch(choice);
   if (s.done) {
-    live.delete(select.value);
+    tabs.delete(choice);
+    live.delete(choice);
     s.el.parentElement?.remove();
     s.x.dispose();
     void refresh();
   }
 };
-select.onchange = display;
+
 $("#chatRefresh").onclick = refresh;
 $("#hideChat").onclick = () => fold(true);
 export function toggleChat() {
@@ -480,15 +819,16 @@ export function switchChat(next?: Repo) {
   ++ticket;
   recent = undefined;
   repo = next;
-  select.replaceChildren();
-  showImages();
+  choice = next ? selected.get(next.dir) || "" : "";
+  threads = [];
+  showAttachments();
   log.replaceChildren();
   host.hidden = true;
   log.hidden = false;
   $("#resumeChat").hidden = true;
   $("#chatRepo").textContent = next?.name || "작업 폴더 없음";
   $("#chatRepo").title = next?.dir || "";
-  draft.value = next ? drafts.get(next.dir) || "" : "";
+  draft.value = next ? drafts.get(draftKey()) || "" : "";
   updateDraft();
   status.textContent = "";
   $("#newChat").toggleAttribute("disabled", !next);
@@ -497,7 +837,7 @@ export function switchChat(next?: Repo) {
 export function draftCode(dir: string, code: string) {
   if (dir !== repo?.dir) return toast("작업 폴더가 변경되었습니다.");
   if (external()) {
-    select.selectedIndex = 0;
+    choice = threads[0]?.id || "";
     display();
   }
   if (panel.hidden) fold(false);
@@ -508,6 +848,7 @@ export function draftCode(dir: string, code: string) {
 }
 new MutationObserver(() => {
   if (!panel.hidden) void refresh();
+  else if (panel.classList.contains("expanded")) expand(false);
 }).observe(panel, { attributes: true, attributeFilter: ["hidden"] });
 setInterval(() => {
   if (!document.hidden && !panel.hidden && !current() && !starting)

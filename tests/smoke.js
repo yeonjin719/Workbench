@@ -45,13 +45,17 @@ setTimeout(async () => {
     find("#ask textarea").value = "작업 이름";
     find("#ask [value=ok]").click();
     await wait();
-    if (!find("#chatSelect").selectedOptions[0].text.includes("작업 이름"))
+    if (
+      !find("#chatTabs [aria-pressed=true]").textContent.includes("작업 이름")
+    )
       throw Error("rename chat");
     find("#renameChat").click();
     find("#ask textarea").value = "";
     find("#ask [value=ok]").click();
     await wait();
-    if (!find("#chatSelect").selectedOptions[0].text.includes("Test thread"))
+    if (
+      !find("#chatTabs [aria-pressed=true]").textContent.includes("Test thread")
+    )
       throw Error("restore chat title");
     find("#hideChat").click();
     window.done = true;
@@ -62,6 +66,63 @@ setTimeout(async () => {
       find("#activity button").click();
     }
     if (window.notifications !== 1) throw Error("duplicate Codex notification");
+    if (window.notificationId !== "abcdefgh")
+      throw Error("session notification");
+    window.clicked = { id: "folder-thread", cwd: "t", name: "폴더 대화" };
+    await window.listeners["notification-click"]();
+    await wait();
+    ok("#nav[hidden]");
+    ok('#chatTabs [data-key="folder-thread"][aria-pressed=true]');
+    find("#expandChat").click();
+    if (!window.chatFullscreen || find("#chatPanel").offsetWidth !== innerWidth)
+      throw Error("expand");
+    find("#chatList").click();
+    const searchChat = find("#chatSearch");
+    searchChat.value = "Test thread";
+    searchChat.dispatchEvent(new Event("input"));
+    find("#chatChoices button").click();
+    await wait();
+    if (find("#chatRepo").title !== "r") throw Error("tab worktree");
+    find("#expandChat").click();
+    if (window.chatFullscreen) throw Error("restore fullscreen");
+    find("#hideChat").click();
+    const refreshActivity = async () => {
+      find("#codex").click();
+      await wait();
+      find("#activity button").click();
+    };
+    window.waiting = ["t", "r"].map((cwd, i) => ({
+      id: "wait" + i,
+      cwd,
+      state: "waiting",
+      stamp: Date.now() - 7200000,
+    }));
+    await refreshActivity();
+    const pinned = window.pinCount;
+    if (window.pins.length !== 2) throw Error("missing pins");
+    await refreshActivity();
+    if (window.pinCount !== pinned) throw Error("duplicate pins");
+    window.listeners["waiting-click"]({ payload: "wait0" });
+    await wait();
+    ok('#chatTabs [data-key="wait0"][aria-pressed=true]');
+    ok('#chatTabs [data-key="wait0"][data-state="waiting"]');
+    ok('#waitingChats [data-id="wait0"]');
+    find("#expandChat").click();
+    find('#chatPanel #waitingChats [data-id="wait1"]').click();
+    await wait();
+    ok('#chatTabs [data-key="wait1"][aria-pressed=true]');
+    find("#expandChat").click();
+    window.waiting[0].state = "running";
+    await refreshActivity();
+    if (window.pins.length !== 1 || window.pins[0].id !== "wait1")
+      throw Error("answered pin");
+    window.waiting = [];
+    await refreshActivity();
+    ok("#waitingChats[hidden]");
+    if (window.pins.length) throw Error("stale pins");
+    find('#chatTabs [data-key="abcdefgh"]').click();
+    await wait();
+    find("#hideChat").click();
     const folderMenu = () =>
       find("#tasks .task").dispatchEvent(
         new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
@@ -326,6 +387,15 @@ setTimeout(async () => {
     find('#paths [data-id="2"]').click();
     await wait();
     ok(".imagePair figure+figure img");
+    find('#paths [data-id="3"]').click();
+    await wait();
+    find('[data-id="svgImage"]').click();
+    const pair = [...document.querySelectorAll(".svgPane img")];
+    await Promise.all(pair.map((img) => img.decode()));
+    if (pair.map((img) => img.naturalWidth).join() !== "12,24")
+      throw Error("SVG diff");
+    find('[data-id="svgCode"]').click();
+    ok(".svgPane[hidden]");
     await step("pr");
     await step("prFiles");
     ok(".prStats .row .statBar");
@@ -600,6 +670,68 @@ setTimeout(async () => {
     if (document.activeElement !== find("#find")) throw Error("file search");
     ok('img[src="icons/css.svg"]');
     ok('img[src="icons/folder-src.svg"]');
+    const search = find("#find");
+    search.value = "image.gif";
+    search.dispatchEvent(new Event("input"));
+    find("#results button span").dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+    );
+    await step("finder");
+    if (!window.revealed.endsWith("/src/테스트 image.GIF"))
+      throw Error("finder file target");
+    find("#results button").click();
+    await wait();
+    await find(".editor .imagePair img").decode();
+    if (find(".tabs [data-id=save]") || find(".editor .cm-editor"))
+      throw Error("editable image");
+    search.value = "";
+    search.dispatchEvent(new Event("input"));
+    Array.from(document.querySelectorAll("#results button"))
+      .find((b) => b.textContent.includes("zz-preview.svg"))
+      .click();
+    await wait();
+    ok('[data-id="svgSplit"].active');
+    await find(".svgPane img").decode();
+    const svgEditor = EditorView.findFromDOM(find(".cm-content"));
+    const codeBox = svgEditor.dom.getBoundingClientRect();
+    const previewBox = find(".svgPane").getBoundingClientRect();
+    if (
+      !codeBox.width ||
+      !previewBox.width ||
+      codeBox.right > previewBox.left + 1
+    )
+      throw Error("SVG split layout");
+    const originalSvg = svgEditor.state.sliceDoc();
+    const widthAt = originalSvg.indexOf("48");
+    svgEditor.dispatch({
+      changes: { from: widthAt, to: widthAt + 2, insert: "72" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await find(".svgPane img").decode();
+    if (find(".svgPane img").naturalWidth !== 72) throw Error("live SVG");
+    find('[data-id="svgImage"]').click();
+    if (svgEditor.dom.offsetWidth || find("#svgPreview[open]"))
+      throw Error(
+        "inline SVG " +
+          [
+            svgEditor.dom.offsetWidth,
+            svgEditor.dom.hidden,
+            svgEditor.dom.parentElement.className,
+            find(".svgTools .active").dataset.id,
+            !!find("#svgPreview[open]"),
+          ],
+      );
+    find(".svgTools button:last-child").click();
+    ok(".svgPane.light");
+    find('[data-id="svgCode"]').click();
+    if (
+      !svgEditor.dom.offsetWidth ||
+      !svgEditor.state.sliceDoc().includes("72")
+    )
+      throw Error("SVG edit lost");
+    svgEditor.dispatch({
+      changes: { from: 0, to: svgEditor.state.doc.length, insert: originalSvg },
+    });
     find("#results button").click();
     await new Promise((r) => setTimeout(r, 100));
     if (document.querySelectorAll(".swatch").length !== 3)
@@ -660,6 +792,72 @@ setTimeout(async () => {
     const message = find("#chatDraft textarea");
     if (document.activeElement !== message || !message.offsetHeight)
       throw Error("chat focus");
+    message.value = "세션별 초안";
+    message.dispatchEvent(new Event("input"));
+    const liveTabs = document.querySelectorAll('#chatTabs [data-key^="live:"]');
+    if (liveTabs.length < 2) throw Error("missing live tabs");
+    if (
+      +find("#chatList").textContent !==
+      document.querySelectorAll(".chatTab").length
+    )
+      throw Error("tab count");
+    const tabBar = find("#chatTabs").getBoundingClientRect();
+    for (const button of [...liveTabs].slice(-2)) {
+      const box = button.parentElement.getBoundingClientRect();
+      if (box.left < tabBar.left - 1 || box.right > tabBar.right + 1)
+        throw Error("clipped session tab");
+    }
+    find("#prevChat").click();
+    await wait();
+    if (message.value) throw Error("previous session");
+    find("#nextChat").click();
+    await wait();
+    if (message.value !== "세션별 초안") throw Error("next session");
+    find("#chatList").click();
+    ok("#chatChoices [aria-current=true]");
+    find("#closePicker").click();
+    find('#chatTabs [data-key^="live:"]').click();
+    await wait();
+    if (message.value) throw Error("draft leak");
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Tab", ctrlKey: true }),
+    );
+    await wait();
+    if (message.value !== "세션별 초안") throw Error("cycle tabs");
+    find("#codex").click();
+    await wait();
+    find("#activity button").click();
+    await wait();
+    window.clicked = { id: "abcdefgh", cwd: "r", name: "Test thread" };
+    await window.listeners["notification-click"]();
+    await wait();
+    if (
+      message.value ||
+      find("#chatTabs [aria-pressed=true]").dataset.key !==
+        liveTabs[0].dataset.key
+    )
+      throw Error("resume notification");
+    window.clicked = { id: "new-thread", cwd: "r", name: "새 대화" };
+    await window.listeners["notification-click"]();
+    await wait();
+    if (message.value !== "세션별 초안") throw Error("lost draft");
+    const cliOutput = async (value) => {
+      window.listeners.output({
+        payload: [
+          window.chatStart.id,
+          Array.from(new TextEncoder().encode(value)),
+        ],
+      });
+      await wait();
+      await refreshActivity();
+    };
+    await cliOutput(
+      "\r\nYes, proceed\r\nPress enter to confirm or esc to cancel",
+    );
+    if (!window.pins.some((p) => p.id === "live:" + window.chatStart.id))
+      throw Error("CLI approval pin");
+    await cliOutput("\x1b[2J\x1b[HWorking");
+    if (window.pins.length) throw Error("CLI pin not cleared");
     const enter = (opts = {}) =>
       message.dispatchEvent(
         new KeyboardEvent("keydown", {
@@ -686,10 +884,10 @@ setTimeout(async () => {
       !message.offsetHeight
     )
       throw Error("Korean chat submit");
-    async function waitForImages(count) {
+    async function waitForAttachments(count) {
       const channel = new MessageChannel();
       for (let n = 0; n < 1000; n++) {
-        if (document.querySelectorAll("#chatImages img").length === count)
+        if (document.querySelectorAll("#chatAttachments > *").length === count)
           return;
         await new Promise((resolve) => {
           channel.port1.onmessage = resolve;
@@ -699,10 +897,10 @@ setTimeout(async () => {
       throw Error(
         "expected " +
           count +
-          " images, got " +
-          document.querySelectorAll("#chatImages img").length +
+          " attachments, got " +
+          document.querySelectorAll("#chatAttachments > *").length +
           " busy " +
-          find("#attachImages").disabled,
+          find("#attachFiles").disabled,
       );
     }
     const transfer = new DataTransfer();
@@ -718,7 +916,7 @@ setTimeout(async () => {
         cancelable: true,
       }),
     );
-    await waitForImages(1);
+    await waitForAttachments(1);
     message.dispatchEvent(
       new DragEvent("drop", {
         dataTransfer: transfer,
@@ -726,22 +924,61 @@ setTimeout(async () => {
         cancelable: true,
       }),
     );
-    await waitForImages(2);
+    await waitForAttachments(2);
     const picker = find("#chatFiles");
+    if (picker.accept) throw Error("restricted file picker");
+    transfer.items.add(
+      new File(["%PDF"], "작업 문서.pdf", { type: "application/pdf" }),
+    );
+    transfer.items.add(new File(["const x = 1"], "example.ts"));
+    const svgSource =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16"/>';
+    transfer.items.add(new File([svgSource], "로고.SVG"));
     picker.files = transfer.files;
     picker.dispatchEvent(new Event("change"));
-    await waitForImages(3);
-    find("#chatImages button").click();
+    await waitForAttachments(6);
+    await find(".svgAttachment img").decode();
+    find(".svgAttachment button").click();
+    ok('#svgPreview[open] img[src^="data:image/svg+xml;base64,"]');
+    find("#svgPreview header button:last-child").click();
+    if (find("#chatAttachments span").textContent !== "작업 문서.pdf")
+      throw Error("document preview");
+    find("#chatAttachments button").click();
     message.value = "이미지 확인";
     message.dispatchEvent(new Event("input"));
     enter();
     await wait();
     if (
-      window.chatImagesSent?.images.length !== 2 ||
-      !window.chatImagesSent.text.includes("이미지 확인") ||
-      find("#chatImages img")
+      window.attachmentsSent?.attachments.length !== 5 ||
+      window.attachmentsSent.attachments[4][0] !== "로고.SVG" ||
+      atob(window.attachmentsSent.attachments[4][1].split(",")[1]) !==
+        svgSource ||
+      window.attachmentsSent.attachments[2][0] !== "작업 문서.pdf" ||
+      window.attachmentsSent.attachments[2][1] !==
+        "data:application/pdf;base64,JVBERg==" ||
+      window.attachmentsSent.attachments[3][0] !== "example.ts" ||
+      !window.attachmentsSent.text.includes("이미지 확인") ||
+      find("#chatAttachments button")
     )
-      throw Error("images and text");
+      throw Error("images, files and text");
+    const doc = new DataTransfer();
+    doc.items.add(new File(["hello"], "note.txt", { type: "text/plain" }));
+    message.dispatchEvent(
+      new DragEvent("drop", {
+        dataTransfer: doc,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await waitForAttachments(1);
+    ok("#chatAttachments span");
+    find("#pasteDraft").click();
+    await wait();
+    if (
+      window.attachmentsSent.attachments[0][0] !== "note.txt" ||
+      window.attachmentsSent.text !== ""
+    )
+      throw Error("file-only paste");
     window.listeners.ended({ payload: [window.chatStart.id, 0] });
     await wait();
     if (find("#resumeChat").textContent !== "탭 닫기") throw Error("chat end");
@@ -765,18 +1002,20 @@ setTimeout(async () => {
     find("#ask [value=ok]").click();
     await wait();
     ok("#nav[hidden]");
-    ok("#chatPanel:not([hidden]) #chatSelect:empty");
+    ok("#chatPanel:not([hidden])");
+    if (find("#chatTabs [aria-pressed=true]")) throw Error("stale selection");
     find("#newChat").click();
     await wait();
     if (window.chatStart.dir !== "tasks/새 업무") throw Error("folder cwd");
     const folderChatId = window.chatStart.id;
     await step("folder1");
     ok("#nav[hidden]");
+    ok('#chatTabs [data-key="wait0"][aria-pressed=true]');
     find("#resumeChat").click();
     await wait();
     if (
       window.chatStart.dir !== "t" ||
-      window.chatStart.conversation !== "abcdefgh"
+      window.chatStart.conversation !== "wait0"
     )
       throw Error("folder resume");
     await step("r0");
@@ -816,7 +1055,7 @@ setTimeout(async () => {
     )
       throw Error("last task removal");
     document.body.appendChild(document.createElement("output")).textContent =
-      "PASS myPR taskRemoval folderChat pickPending reviewDraft reviewDrag attachments renameChat codexChat conflictPreview conflictAbort graph stats image blame editRequest codex restoreFile restoreAll panels shortcuts reviewTools since pendingOnly unseen copyReviews pressure process reviewRestore slowRepo finder rename unresolvedCount historyThread expandResolved reviewTime fixedSwitch treeOnly sidebarStatus sidebarChanges branchChanges font worktreeSwitch remove reply resolved copy outsideDetails mergePreview swatches colorAlpha material history nextFile split inline review thread general description table checkbox";
+      "PASS myPR waitingAlerts taskRemoval folderChat pickPending reviewDraft reviewDrag attachments renameChat codexChat conflictPreview conflictAbort graph stats image blame editRequest codex restoreFile restoreAll panels shortcuts reviewTools since pendingOnly unseen copyReviews pressure process reviewRestore slowRepo finder rename unresolvedCount historyThread expandResolved reviewTime fixedSwitch treeOnly sidebarStatus sidebarChanges branchChanges font worktreeSwitch remove reply resolved copy outsideDetails mergePreview swatches colorAlpha material history nextFile split inline review thread general description table checkbox";
   } catch (e) {
     document.body.appendChild(document.createElement("output")).textContent =
       "FAILED " + e + " " + find("#toast").textContent;

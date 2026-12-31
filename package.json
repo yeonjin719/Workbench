@@ -4,7 +4,7 @@
   "description": "",
   "scripts": {
     "test": "node decision.test.mjs && tsc && cargo test --manifest-path src-tauri/Cargo.toml --release --offline",
-    "ui": "tsc && esbuild app.ts --bundle --minify --outfile=dist/app.js && cp index.html dist/ && cp -R node_modules/material-icon-theme/icons dist/ && cp node_modules/material-icon-theme/LICENSE dist/material-license.txt",
+    "ui": "tsc && esbuild app.ts --bundle --minify --outfile=dist/app.js && cp index.html src-tauri/icons/brand.png dist/ && cp -R node_modules/material-icon-theme/icons dist/ && cp node_modules/material-icon-theme/LICENSE dist/material-license.txt",
     "build": "npm run ui && bash build.sh"
   },
   "keywords": [],

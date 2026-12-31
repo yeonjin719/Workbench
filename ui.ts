@@ -2,6 +2,8 @@ import { fileIcon } from "./material";
 import { invoke } from "@tauri-apps/api/core";
 import {
   createElement,
+  Maximize2,
+  Minimize2,
   Paperclip,
   Pencil,
   Settings,
@@ -39,6 +41,8 @@ import {
   Undo2,
 } from "lucide";
 export const icons = {
+  Maximize2,
+  Minimize2,
   Paperclip,
   Pencil,
   Settings,
@@ -245,4 +249,46 @@ export function divider(
   if (right) panel.before(handle);
   else panel.after(handle);
   return fold;
+}
+
+export function images(parent: HTMLElement, ...sources: string[]) {
+  parent.innerHTML = '<div class="imagePair"></div>';
+  const box = parent.firstElementChild!;
+  sources.forEach((src, i) => {
+    const fig = document.createElement("figure");
+    const title = sources.length === 1 ? "이미지" : ["변경 전", "변경 후"][i];
+    const caption = document.createElement("figcaption");
+    caption.textContent = title;
+    fig.append(caption);
+    if (src) {
+      const image = new Image();
+      image.alt = title;
+      image.onload = () => {
+        caption.textContent =
+          title + " · " + image.naturalWidth + " × " + image.naturalHeight;
+      };
+      image.onerror = () => {
+        image.hidden = true;
+        caption.textContent = title + " · 이미지를 읽을 수 없습니다";
+      };
+      image.src = src;
+      fig.append(image);
+    } else fig.append("파일 없음");
+    box.append(fig);
+  });
+}
+
+export const isSvg = (name: string) => /\.svg$/i.test(name);
+export function previewSvg(name: string, ...sources: string[]) {
+  const dialog = $("#svgPreview") as HTMLDialogElement;
+  $("#svgTitle").textContent = name;
+  const body = $("#svgFigures");
+  images(body, ...sources);
+  $("#svgBackground").onclick = () => {
+    $("#svgBackground").textContent = body.classList.toggle("light")
+      ? "어두운 배경"
+      : "밝은 배경";
+  };
+  dialog.onclose = () => body.replaceChildren();
+  dialog.showModal();
 }

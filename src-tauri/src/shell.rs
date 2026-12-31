@@ -14,23 +14,24 @@ impl Drop for Attachment {
     }
 }
 
-fn prepare_images(images: Vec<String>) -> Result<(Vec<Attachment>, String)> {
+fn prepare_attachments(attachments: Vec<(String, String)>) -> Result<(Vec<Attachment>, String)> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use std::os::unix::fs::OpenOptionsExt;
-    if images.len() > 6 {
-        return Err("이미지는 6장까지 첨부할 수 있습니다.".into());
+    if attachments.len() > 6 {
+        return Err("파일은 6개까지 첨부할 수 있습니다.".into());
     }
     let mut files = Vec::new();
     let mut paste = String::new();
     let mut remaining = 20 * 1024 * 1024;
-    for data in images {
-        let (header, body) = data.split_once(',').ok_or("이미지 형식 오류")?;
+    let mut paths = Vec::new();
+    for (name, data) in attachments {
+        let (header, body) = data.split_once(',').ok_or("파일 형식 오류")?;
         if body.len() > 14_000_000 {
-            return Err("이미지 용량 초과".into());
+            return Err("파일 용량 초과".into());
         }
         let bytes = STANDARD.decode(body).map_err(err)?;
         if bytes.len() > 10 * 1024 * 1024 || bytes.len() > remaining {
-            return Err("이미지 용량 초과".into());
+            return Err("파일 용량 초과".into());
         }
         remaining -= bytes.len();
         let ext = match header {
@@ -46,14 +47,38 @@ fn prepare_images(images: Vec<String>) -> Result<(Vec<Attachment>, String)> {
             {
                 "gif"
             }
-            _ => return Err("지원하지 않는 이미지 형식입니다.".into()),
+            "data:image/png;base64"
+            | "data:image/jpeg;base64"
+            | "data:image/gif;base64"
+            | "data:image/webp;base64" => return Err("이미지 형식을 확인하세요.".into()),
+            _ if header.starts_with("data:") && header.ends_with(";base64") => "",
+            _ => return Err("파일 형식 오류".into()),
         };
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(err)?
             .as_nanos();
+        // Keep paths safe for the terminal and preserve extensions for document readers.
+        let suffix = if ext.is_empty() {
+            let safe: String = name
+                .chars()
+                .map(|c| {
+                    if c.is_alphanumeric() || "-_.".contains(c) {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            if safe.is_empty() || safe.len() > 210 {
+                return Err("파일 이름을 짧게 변경해 주세요.".into());
+            }
+            format!("-{safe}")
+        } else {
+            format!(".{ext}")
+        };
         let path =
-            std::env::temp_dir().join(format!("workbench-{}-{nonce}.{ext}", std::process::id()));
+            std::env::temp_dir().join(format!("workbench-{}-{nonce}{suffix}", std::process::id()));
         let mut out = fs::File::options()
             .write(true)
             .create_new(true)
@@ -66,7 +91,17 @@ fn prepare_images(images: Vec<String>) -> Result<(Vec<Attachment>, String)> {
             .to_str()
             .filter(|p| !p.chars().any(char::is_control))
             .ok_or("임시 경로 오류")?;
-        paste.push_str(&format!("\x1b[200~{path}\x1b[201~"));
+        if ext.is_empty() {
+            paths.push(path.to_owned());
+        } else {
+            paste.push_str(&format!("\x1b[200~{path}\x1b[201~"));
+        }
+    }
+    if !paths.is_empty() {
+        paste.push_str(&format!(
+            "\x1b[200~첨부 파일 (읽기용 임시 사본)\r{}\r\x1b[201~",
+            paths.join("\r")
+        ));
     }
     Ok((files, paste))
 }
@@ -76,18 +111,44 @@ pub fn cleanup(app: &tauri::AppHandle) {
     }
 }
 #[test]
-fn image_input_files() {
+fn attachment_input_files() {
     use base64::{engine::general_purpose::STANDARD, Engine};
     let png = include_bytes!("../icons/icon.png");
-    let data = format!("data:image/png;base64,{}", STANDARD.encode(png));
-    assert!(prepare_images(vec![data.clone(); 7]).is_err());
-    assert!(prepare_images(vec!["data:image/png;base64,YQ==".into()]).is_err());
-    let (images, text) = prepare_images(vec![data.clone(), data]).unwrap();
+    let data = (
+        "image.png".into(),
+        format!("data:image/png;base64,{}", STANDARD.encode(png)),
+    );
+    assert!(prepare_attachments(vec![data.clone(); 7]).is_err());
+    assert!(prepare_attachments(vec![(
+        "fake.png".into(),
+        "data:image/png;base64,YQ==".into()
+    )])
+    .is_err());
+    let (images, text) = prepare_attachments(vec![data.clone(), data]).unwrap();
     assert_eq!(text.matches("\x1b[200~").count(), 2);
     assert!(!text.contains('\r'));
     let path = images[0].0.clone();
     assert_eq!(fs::read(&path).unwrap(), png);
     drop(images);
+    assert!(!path.exists());
+}
+#[test]
+fn mixed_attachments() {
+    use std::os::unix::fs::PermissionsExt;
+    let doc = (
+        "경로/보고서 1\u{1b}[201~.pdf".into(),
+        "data:application/pdf;base64,JVBERg==".into(),
+    );
+    let image = ("demo.gif".into(), "data:image/gif;base64,R0lGODlh".into());
+    let (files, paste) = prepare_attachments(vec![doc, image]).unwrap();
+    let path = files[0].0.clone();
+    assert_eq!(fs::read(&path).unwrap(), b"%PDF");
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(path.parent(), Some(std::env::temp_dir().as_path()));
+    assert!(paste.contains(path.to_str().unwrap()) && paste.contains(".pdf"));
+    assert_eq!(paste.matches("\x1b[201~").count(), 2);
+    assert!(paste.ends_with("\x1b[201~"));
+    drop(files);
     assert!(!path.exists());
 }
 #[derive(Default)]
@@ -204,6 +265,45 @@ pub fn start(
     });
     Ok(pid)
 }
+// A new CLI only gets a persistent thread ID after it opens a rollout.
+// Match the actual file descriptor, never guess from a shared cwd or timestamp.
+#[tauri::command]
+pub async fn live_thread(sessions: State<'_, Sessions>, id: u32) -> Result<Option<String>> {
+    let pid = sessions
+        .0
+        .lock()
+        .unwrap()
+        .get(&id)
+        .filter(|s| s.attachments.is_some() && s.pid != 0)
+        .map(|s| s.pid);
+    let Some(pid) = pid else { return Ok(None) };
+    tauri::async_runtime::spawn_blocking(move || {
+        let paths = run(
+            &home(),
+            "/usr/sbin/lsof",
+            &["-nP", "-p", &pid.to_string(), "-Fn"],
+        )?;
+        let root = home().join(".codex/sessions");
+        let mut ids = paths.lines().filter_map(|line| {
+            let path = Path::new(line.strip_prefix('n')?);
+            if !path.starts_with(&root) {
+                return None;
+            }
+            let file = path
+                .file_name()?
+                .to_str()?
+                .strip_prefix("rollout-")?
+                .strip_suffix(".jsonl")?;
+            let id = file.get(file.len().checked_sub(36)?..)?;
+            activity::validate_id(id).ok()?;
+            Some(id.to_owned())
+        });
+        let first = ids.next();
+        Ok(first.filter(|id| ids.all(|other| other == *id)))
+    })
+    .await
+    .map_err(err)?
+}
 #[tauri::command]
 pub fn input(sessions: State<Sessions>, id: u32, text: String) -> Result<()> {
     sessions
@@ -218,21 +318,22 @@ pub fn input(sessions: State<Sessions>, id: u32, text: String) -> Result<()> {
 }
 
 #[tauri::command]
-pub async fn image_input(
+pub async fn attachment_input(
     sessions: State<'_, Sessions>,
     id: u32,
     text: String,
-    images: Vec<String>,
+    attachments: Vec<(String, String)>,
 ) -> Result<()> {
-    let (files, mut paste) = tauri::async_runtime::spawn_blocking(move || prepare_images(images))
-        .await
-        .map_err(err)??;
+    let (files, mut paste) =
+        tauri::async_runtime::spawn_blocking(move || prepare_attachments(attachments))
+            .await
+            .map_err(err)??;
     let mut pool = sessions.0.lock().unwrap();
     let session = pool.get_mut(&id).ok_or("세션 종료")?;
     let attached = session
         .attachments
         .as_mut()
-        .ok_or("Codex 대화에서만 이미지를 첨부할 수 있습니다.")?;
+        .ok_or("Codex 대화에서만 파일을 첨부할 수 있습니다.")?;
     paste.push_str(&text);
     session.writer.write_all(paste.as_bytes()).map_err(err)?;
     attached.extend(files);

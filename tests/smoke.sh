@@ -1,7 +1,7 @@
 set -eu
 dest=src-tauri/target/check
 mkdir -p "$dest"
-cp index.html "$dest/"
+cp index.html src-tauri/icons/brand.png "$dest/"
 cp -R node_modules/material-icon-theme/icons "$dest/"
 node_modules/.bin/esbuild tests/smoke.js --bundle --outfile="$dest/app.js" \
   --alias:@tauri-apps/api/core=./tests/mock.js \

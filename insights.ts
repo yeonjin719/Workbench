@@ -113,32 +113,6 @@ export function graph() {
 
 export const isImage = (file: string) =>
   /\.(png|jpe?g|webp|gif|bmp|avif|ico)$/i.test(file);
-export function images(parent: HTMLElement, left: string, right: string) {
-  parent.innerHTML = '<div class="imagePair"></div>';
-  const box = parent.firstElementChild!;
-  [left, right].forEach((src, i) => {
-    const fig = document.createElement("figure");
-    const title = i ? "변경 후" : "변경 전";
-    const caption = document.createElement("figcaption");
-    caption.textContent = title;
-    fig.append(caption);
-    if (src) {
-      const image = new Image();
-      image.alt = title;
-      image.onload = () => {
-        caption.textContent =
-          title + " · " + image.naturalWidth + " × " + image.naturalHeight;
-      };
-      image.onerror = () => {
-        caption.textContent = title + " · 이미지를 읽을 수 없습니다";
-      };
-      image.src = src;
-      fig.append(image);
-    } else fig.append("파일 없음");
-    box.append(fig);
-  });
-}
-
 export function codeActions(
   dir: string,
   file: string,

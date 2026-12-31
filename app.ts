@@ -1,15 +1,14 @@
 import "./style.css";
-import "./activity";
-import { switchChat, toggleChat } from "./chat";
-import { showConflicts, type Conflict } from "./conflicts";
+import { initActivity } from "./activity";
 import {
-  counts,
-  statistics,
-  graph,
-  isImage,
-  images,
-  codeActions,
-} from "./insights";
+  switchChat,
+  toggleChat,
+  openRecent,
+  initTabs,
+  type ChatTarget,
+} from "./chat";
+import { showConflicts, type Conflict } from "./conflicts";
+import { counts, statistics, graph, isImage, codeActions } from "./insights";
 import { fileIcon, folderIcon } from "./material";
 import { picker } from "./picker";
 import {
@@ -24,6 +23,8 @@ import {
   esc,
   icon,
   input,
+  images,
+  isSvg,
   toast,
   type Repo,
   type Task,
@@ -85,10 +86,7 @@ const short = (t: Task) =>
   localStorage["taskName:" + t.dir] ||
   t.title
     .replace(/-20\d{6}-[\da-f]{6}$/, "")
-    .replace(
-      /^([a-zA-Z]+\d*)-(\d+)-/,
-      (_, key, id) => key.toUpperCase() + "-" + id + " · ",
-    );
+    .replace(/^fp10-(\d+)-/, "FP10-$1 · ");
 const unseen = new Set<string>();
 const inFolder = () => !!task && r?.dir === task.dir;
 function folderTarget(t: Task): Repo {
@@ -1116,6 +1114,20 @@ async function files(token: number) {
   $(".list").innerHTML =
     '<input id="find" placeholder="파일 찾기 ⌘ P" aria-label="파일 검색"><input id="grep" placeholder="내용 검색 ⌘ ⇧ F ↵" aria-label="내용 검색"><div id="results"></div>';
 
+  function fileMenu(e: MouseEvent, file?: string) {
+    if (!file) return;
+    e.preventDefault();
+    const dir = r.dir;
+    showMenu(e, btn("finder", "Finder에서 보기", "FolderOpen"), () =>
+      api(dir, "finder", { file }),
+    );
+  }
+  $(".tabs").oncontextmenu = (e) => {
+    const id = (e.target as Element).closest<HTMLButtonElement>(
+      "button[data-id^=f]",
+    )?.dataset.id;
+    if (id) fileMenu(e, tabs[Number(id.slice(1))]);
+  };
   function list(rows: { file: string; line?: number; label?: string }[]) {
     const root = $("#results");
     if (!input("#find").value && !input("#grep").value) {
@@ -1181,6 +1193,12 @@ async function files(token: number) {
               "</small></span></button>",
           )
           .join("") || "<p>검색 결과 없음</p>";
+    root.oncontextmenu = (e) => {
+      const id = (e.target as Element).closest<HTMLButtonElement>(
+        "button[data-id]",
+      )?.dataset.id;
+      if (id) fileMenu(e, rows[+id]?.file);
+    };
     bind(root, (id) => open(rows[+id].file, rows[+id].line));
   }
   input("#find").oninput = () => {
@@ -1216,7 +1234,10 @@ async function files(token: number) {
     if (dirty())
       return toast("먼저 저장하거나 다른 화면에서 변경을 취소하세요");
     const req = ++fileRequest;
-    const original = await api(r.dir, "read", { file });
+    const image = isImage(file);
+    const original = image
+      ? await api(r.dir, "image", { source: "disk", file })
+      : await api(r.dir, "read", { file });
     if (
       token !== generation ||
       req !== fileRequest ||
@@ -1235,30 +1256,13 @@ async function files(token: number) {
         .join("") +
       btn("close", "", "X", "", "탭 닫기") +
       '<span class="grow"></span>' +
-      btn("copy", "", "Copy", "", "위치와 선택 코드 복사") +
-      btn("save", "저장");
+      (image
+        ? ""
+        : btn("copy", "", "Copy", "", "위치와 선택 코드 복사") +
+          btn("save", "저장"));
     $(".tabs .active").scrollIntoView({ block: "nearest" });
-    const editor = new EditorView({
-      doc: original,
-      parent: $(".editor"),
-      extensions: [
-        ...extensions(file),
-        codeActions(r.dir, file, "", showMenu),
-        EditorState.lineSeparator.of(original.includes("\r\n") ? "\r\n" : "\n"),
-        EditorView.updateListener.of((u) => {
-          if (u.docChanged)
-            $(".tabs .active").classList.toggle("warn", !!dirty());
-        }),
-      ],
-    });
-    view = editor;
-    opened = { editor, original, file, dir: r.dir };
-    const n = line || +localStorage["line" + r.dir + file] || 1;
-    const pos = editor.state.doc.line(Math.min(n, editor.state.doc.lines)).from;
-    editor.dispatch({
-      selection: { anchor: pos },
-      effects: EditorView.scrollIntoView(pos, { y: "center" }),
-    });
+    const parent = $(".editor");
+    parent.replaceChildren();
     bind($(".tabs"), async (id) => {
       if (id === "save") return save();
       if (id === "close") {
@@ -1266,11 +1270,13 @@ async function files(token: number) {
         tabs.splice(tabs.indexOf(file), 1);
         localStorage["tabs" + r.dir] = JSON.stringify(tabs);
         release();
+        parent.replaceChildren();
         $(".tabs").innerHTML = "";
         if (tabs.length) open(tabs.at(-1)!);
         return;
       }
-      if (id === "copy") {
+      if (id === "copy" && opened) {
+        const { editor } = opened;
         const sel = editor.state.selection.main;
         return copy(
           file +
@@ -1283,6 +1289,30 @@ async function files(token: number) {
         );
       }
       open(tabs[+id.slice(1)]);
+    });
+    if (image) return images(parent, original);
+    const updateSvg = isSvg(file) ? svgPane(parent, original) : undefined;
+    const editor = new EditorView({
+      doc: original,
+      parent,
+      extensions: [
+        ...extensions(file),
+        codeActions(r.dir, file, "", showMenu),
+        EditorState.lineSeparator.of(original.includes("\r\n") ? "\r\n" : "\n"),
+        EditorView.updateListener.of((u) => {
+          if (!u.docChanged) return;
+          $(".tabs .active").classList.toggle("warn", !!dirty());
+          updateSvg?.(u.view);
+        }),
+      ],
+    });
+    view = editor;
+    opened = { editor, original, file, dir: r.dir };
+    const n = line || +localStorage["line" + r.dir + file] || 1;
+    const pos = editor.state.doc.line(Math.min(n, editor.state.doc.lines)).from;
+    editor.dispatch({
+      selection: { anchor: pos },
+      effects: EditorView.scrollIntoView(pos, { y: "center" }),
     });
   }
   const last = localStorage["open" + r.dir];
@@ -1298,6 +1328,65 @@ async function save() {
   if (opened === doc) $(".tabs .active").classList.toggle("warn", !!dirty());
   toast("저장했습니다");
 }
+function svgPane(parent: HTMLElement, ...sources: string[]) {
+  const diff = sources.length === 2;
+  const tools = document.createElement("nav");
+  tools.className = "svgTools";
+  tools.setAttribute("aria-label", "SVG 보기 방식");
+  tools.innerHTML =
+    btn("svgCode", "코드") +
+    (diff ? "" : btn("svgSplit", "나란히")) +
+    btn("svgImage", diff ? "이미지 비교" : "미리보기");
+  const background = document.createElement("button");
+  background.textContent = "밝은 배경";
+  tools.append(background);
+  const pane = document.createElement("section");
+  pane.className = "svgPane";
+  parent.append(tools, pane);
+  background.onclick = () => {
+    background.textContent = pane.classList.toggle("light")
+      ? "어두운 배경"
+      : "밝은 배경";
+  };
+  function render() {
+    if (pane.hidden || !pane.isConnected) return;
+    images(
+      pane,
+      ...sources.map(
+        (text) =>
+          text &&
+          "data:image/svg+xml;charset=utf-8," + encodeURIComponent(text),
+      ),
+    );
+  }
+  function select(mode: string) {
+    tools
+      .querySelectorAll<HTMLButtonElement>("button[data-id]")
+      .forEach((button) => {
+        const active = button.dataset.id === mode;
+        button.classList.toggle("active", active);
+        button.setAttribute("aria-pressed", String(active));
+      });
+    const code = parent.querySelector<HTMLElement>(
+      ":scope > .cm-editor, :scope > .cm-mergeView",
+    );
+    if (code) code.hidden = mode === "svgImage";
+    background.hidden = pane.hidden = mode === "svgCode";
+    if (!pane.childElementCount) render();
+  }
+  bind(tools, select);
+  select(diff ? "svgCode" : "svgSplit");
+  let timer = 0;
+  return (editor: EditorView) => {
+    clearTimeout(timer);
+    timer = window.setTimeout(() => {
+      if (!pane.isConnected) return;
+      sources[0] = textOf(editor);
+      if (pane.hidden) pane.replaceChildren();
+      else render();
+    }, 120);
+  };
+}
 function drawDiff(
   file: string,
   left: string,
@@ -1309,6 +1398,7 @@ function drawDiff(
   const parent = $(".editor");
   parent.replaceChildren();
   if (isImage(file)) return images(parent, left, right);
+  if (isSvg(file)) svgPane(parent, left, right);
   const rightActions = codeActions(r.dir, file, rev, showMenu);
   const ext = [
     ...extensions(file),
@@ -2170,6 +2260,16 @@ window.addEventListener("keydown", async (e) => {
   )
     return;
   const k = e.key.toLowerCase();
+  if (
+    $("#chatPanel").classList.contains("expanded") &&
+    !(e.shiftKey && k === "j")
+  ) {
+    if (k === "k") {
+      e.preventDefault();
+      $("#chatList").click();
+    }
+    return;
+  }
   if (!e.altKey && k === "b") {
     e.preventDefault();
     if (!e.repeat)
@@ -2208,6 +2308,32 @@ window.addEventListener("keydown", async (e) => {
     else $("#shells button").click();
   }
 });
+async function navigateChat(target: ChatTarget) {
+  const dialog = document.querySelector<HTMLDialogElement>("dialog[open]");
+  if (dialog) {
+    dialog.addEventListener("close", () => navigateChat(target), {
+      once: true,
+    });
+    return;
+  }
+  const matches = (t: Task) =>
+    t.dir === target.cwd || t.repos.some((x) => x.dir === target.cwd);
+  const t = all.find((x) => x === task && matches(x)) || all.find(matches);
+  if (t && r?.dir !== target.cwd) {
+    input("#filter").value = "";
+    const repo = t.repos.find((x) => x.dir === target.cwd);
+    const moving = go(
+      t,
+      repo || folderTarget(t),
+      repo ? "changes" : "overview",
+    );
+    if (r?.dir !== target.cwd) await moving;
+    if (r?.dir !== target.cwd) return;
+  }
+  if (!t && target.id.startsWith("live:"))
+    return toast("작업 폴더를 찾을 수 없습니다.");
+  openRecent(target);
+}
 async function boot() {
   await getCurrentWindow().onCloseRequested(async (e) => {
     rememberLine();
@@ -2222,6 +2348,8 @@ async function boot() {
     reviewedText.clear();
   });
   await scan(true);
+  initTabs(navigateChat);
+  await initActivity(navigateChat);
   setInterval(poll, 4000);
   setInterval(() => {
     if (document.hidden) return;

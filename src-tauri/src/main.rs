@@ -364,11 +364,18 @@ fn op(d: &Path, a: &Value) -> Result<Value> {
         }
         "previewDevelopPush" => return develop::apply(d, "develop", None, true),
         "pushDevelop" => return develop::apply(d, "develop", Some(s("plan")), true),
-        "finder" if d.is_dir() => run(
-            d,
-            "/usr/bin/open",
-            &["-R", d.to_str().ok_or("폴더 경로 확인 필요")?],
-        )?,
+        "finder" if d.is_dir() => {
+            let target = if f.is_empty() {
+                d.to_owned()
+            } else {
+                file(d, f)?
+            };
+            run(
+                d,
+                "/usr/bin/open",
+                &["-R", target.to_str().ok_or("경로 확인 필요")?],
+            )?
+        }
         "link" if s("text").starts_with("https://") || s("text").starts_with("http://") => {
             run(d, "/usr/bin/open", &[s("text")])?
         }
@@ -506,14 +513,9 @@ fn op(d: &Path, a: &Value) -> Result<Value> {
         }
         "chatThreads" => return activity::threads(d),
         "chat" => return activity::chat(d, s("id"), s("stamp")),
-        "notifyDone" => run(
-            d,
-            "/usr/bin/osascript",
-            &[
-                "-e",
-                r#"display notification "Codex 작업이 끝났습니다." with title "Workbench""#,
-            ],
-        )?,
+        "pinWaiting" => return notifications::waiting(s("items")),
+        "notifyDone" => return notifications::send(s("id"), s("folder")),
+        "notificationTarget" => return notifications::take(),
         "threads" => {
             return Ok(Value::Array(load_threads(
                 d,
@@ -794,7 +796,9 @@ async fn request(a: Value, workspace: State<'_, Workspace>) -> Result<Value> {
         Some(
             "activity"
                 | "recentChat"
+                | "pinWaiting"
                 | "notifyDone"
+                | "notificationTarget"
                 | "prFiles"
                 | "mine"
                 | "prDetail"
@@ -879,18 +883,25 @@ async fn request(a: Value, workspace: State<'_, Workspace>) -> Result<Value> {
 mod activity;
 mod develop;
 mod insights;
+mod notifications;
 mod remove;
 mod restore;
 mod shell;
 fn main() {
+    notifications::install();
     tauri::Builder::default()
+        .setup(|app| {
+            let _ = notifications::APP.set(app.handle().clone());
+            Ok(())
+        })
         .manage(Workspace::default())
         .manage(shell::Sessions::default())
         .invoke_handler(tauri::generate_handler![
             request,
             shell::start,
+            shell::live_thread,
             shell::input,
-            shell::image_input,
+            shell::attachment_input,
             shell::resize,
             shell::memory_pressure,
             shell::processes
@@ -932,6 +943,7 @@ mod tests {
         let repo = repo.canonicalize().unwrap();
         let d = &repo;
         fs::write(t.join("TASK.md"), "# 테스트").unwrap();
+        assert!(op(d, &json!({"action":"finder","file":"../TASK.md"})).is_err());
         fs::write(
             t.join("sample.code-workspace"),
             r#"{"folders":[{"name":"Astro","path":"repo"}]}"#,
