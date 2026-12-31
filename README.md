@@ -48,6 +48,13 @@ macOS용 개인 개발 도구. 실행본은 `~/Applications/Workbench.app`에 �
 shasum -a 256 -c Workbench-v1.0.0-macOS-arm64.zip.sha256
 ```
 
+## 이슈와 PR
+
+[새 이슈](https://github.com/yeonjin719/Workbench/issues/new/choose)에서 기능 제안, 버그 신고, 유지보수 작업 중 하나를 선택합니다. 기능 제안에는 `enhancement`, 버그 신고에는 `bug` 라벨이 붙습니다.
+
+- 영어 지원과 Claude 지원처럼 따로 배포할 수 있는 기능은 이슈를 각각 만듭니다. 여러 PR이 필요하면 완료 조건을 체크리스트로 나눕니다.
+- 예를 들어 영어 지원 이슈가 #12라면 메뉴만 번역한 PR 본문에 `Refs #12`를 적고, 병합 후 해당 조건을 체크합니다. 모든 조건을 충족하는 마지막 PR에는 `Closes #12`를 적으면 `main`에 병합될 때 이슈가 닫힙니다.
+
 ## 새 버전 배포
 
 변경 사항을 커밋한 뒤 최신 main에서 아래 명령을 실행합니다. 버그 수정은 patch, 기능 추가는 minor, 호환성이 깨지는 변경은 major를 사용합니다.

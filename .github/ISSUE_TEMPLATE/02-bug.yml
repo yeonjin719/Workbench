@@ -1,0 +1,42 @@
+name: 버그 신고
+description: 예상과 다르게 동작하는 문제를 기록합니다.
+title: "[버그] "
+labels: [bug]
+body:
+  - type: input
+    id: environment
+    attributes:
+      label: 실행 환경
+      description: Workbench 버전 또는 커밋과 macOS 버전을 적어 주세요.
+      placeholder: Workbench 1.0.0 / macOS 15.5
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 재현 절차
+      description: 간헐적으로 발생한다면 마지막으로 한 작업과 발생 빈도를 적어 주세요.
+      placeholder: |
+        1. 변경 탭에서 파일을 선택합니다.
+        2. 다른 워크트리로 전환합니다.
+        3. 원래 워크트리로 돌아옵니다.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 기대한 결과
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 실제 결과
+      description: 오류 메시지가 있다면 함께 적어 주세요.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 스크린샷 또는 로그
+      description: 토큰, 개인 경로, 비공개 코드 등 민감한 정보는 가려 주세요.

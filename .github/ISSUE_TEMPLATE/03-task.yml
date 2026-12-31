@@ -1,0 +1,32 @@
+name: 유지보수 작업
+description: 리팩터링, 테스트, 문서, 빌드와 배포 작업을 관리합니다.
+title: "[작업] "
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: 작업 목적
+      description: 현재 문제와 이 작업으로 달성할 목표를 적어 주세요.
+    validations:
+      required: true
+  - type: textarea
+    id: tasks
+    attributes:
+      label: 작업 목록
+      placeholder: |
+        - [ ] 공통 로직을 분리한다.
+        - [ ] 기존 동작을 확인하는 테스트를 추가한다.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: 완료 조건과 확인 방법
+      description: 유지해야 할 동작이나 실행할 명령과 기대 결과를 적어 주세요.
+    validations:
+      required: true
+  - type: textarea
+    id: related
+    attributes:
+      label: 선행 작업 또는 관련 이슈
+      placeholder: "#이슈번호"
