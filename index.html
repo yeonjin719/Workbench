@@ -125,6 +125,74 @@
         <section id="sessions"></section>
       </form>
     </dialog>
+    <template id="emptyTemplate">
+      <div class="emptyWorkspace">
+        <svg
+          width="204"
+          height="126"
+          viewBox="0 0 204 126"
+          fill="none"
+          aria-hidden="true"
+        >
+          <defs>
+            <linearGradient id="folderFace" x2="0.25" y2="1">
+              <stop stop-color="#32635c" />
+              <stop offset="1" stop-color="#1b3033" />
+            </linearGradient>
+          </defs>
+          <g stroke="#45545c" stroke-linecap="round">
+            <path
+              d="M12 106h180M32 113h26m90 0h19M27 48h8m-4-4v8m136 22h8m-4-4v8"
+            />
+            <path d="M18 81h1m165-34h1M125 12h1M49 20h1" stroke-width="3" />
+          </g>
+          <path
+            d="M48 98V37q0-7 7-7h28l12 10h50q7 0 7 7v51"
+            fill="#203e3f"
+            stroke="#65bca8"
+            stroke-width="1.5"
+          />
+          <g transform="rotate(-9 106 57)">
+            <rect
+              x="73"
+              y="24"
+              width="70"
+              height="62"
+              rx="5"
+              fill="#293441"
+              stroke="#7b909e"
+            />
+            <path
+              d="M84 35h24m-24 7h41"
+              stroke="#91a6b3"
+              stroke-width="2"
+              stroke-linecap="round"
+            />
+          </g>
+          <path
+            d="M48 99l9-40q1-6 8-6h91q7 0 5 7l-9 40q-1 6-8 6H55q-8 0-7-7Z"
+            fill="url(#folderFace)"
+            stroke="#73d3bc"
+            stroke-width="1.5"
+          />
+          <g stroke="#9cecd8" stroke-width="2" stroke-linecap="round">
+            <path d="M96 72v16m0-4c0-9 15-3 15-12M158 19h10m-5-5v10" />
+            <circle cx="96" cy="69" r="3" />
+            <circle cx="111" cy="69" r="3" />
+            <circle cx="96" cy="91" r="3" />
+          </g>
+        </svg>
+        <h1>첫 작업을 시작하세요</h1>
+        <p>
+          작업 폴더를 만들면 Git 저장소 없이도<br />바로 Codex와 대화할 수
+          있어요.
+        </p>
+        <button class="primary" id="firstTask">새 작업 폴더 만들기</button>
+        <button id="taskLocation" aria-label="작업 폴더 위치 설정">
+          <span class="ellipsis"></span>
+        </button>
+      </div>
+    </template>
     <dialog id="rootSetup" aria-labelledby="rootTitle">
       <h3 id="rootTitle">Workbench 루트 폴더 선택</h3>
       <p>

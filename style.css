@@ -2301,3 +2301,49 @@ button[popovertarget]:has(+ :popover-open) {
   font-size: 12px;
   margin: 4px 0 16px;
 }
+
+main:has(.emptyWorkspace) > :is(#top, #nav, #status, #dock, #resize) {
+  display: none;
+}
+.emptyWorkspace {
+  min-height: 100%;
+  padding: 28px 20px 8vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  word-break: keep-all;
+}
+.emptyWorkspace h1 {
+  margin: 15px 0 9px;
+  color: #f0f4f8;
+  font-size: 24px;
+  letter-spacing: -0.035em;
+}
+.emptyWorkspace p {
+  margin: 0 0 25px;
+  color: var(--muted);
+  line-height: 1.65;
+}
+#firstTask {
+  padding: 11px 18px;
+  border-radius: 8px;
+}
+#firstTask:hover {
+  background: #96eed5;
+}
+#taskLocation {
+  max-width: min(100%, 420px);
+  margin-top: 12px;
+  color: var(--muted);
+  font: var(--mono);
+  font-size: 12px;
+}
+#taskLocation:hover {
+  color: #e0e9ef;
+}
+.emptyWorkspace button:focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: 3px;
+}

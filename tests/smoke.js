@@ -1188,8 +1188,22 @@ setTimeout(async () => {
       !find("#newChat").disabled
     )
       throw Error("last task removal");
+    ok("#firstTask");
+    if (getComputedStyle(find("#top")).display !== "none")
+      throw Error("empty toolbar");
+    find("#taskLocation").click();
+    ok("#preferences[open]");
+    find("#preferences").close();
+    find("#firstTask").click();
+    ok("#ask[open]");
+    find("#ask textarea").value = "첫 작업";
+    find("#ask [value=ok]").click();
+    await wait();
+    if (find("#firstTask") || getComputedStyle(find("#top")).display === "none")
+      throw Error("workspace not restored");
+    ok("#tasks .task");
     document.body.appendChild(document.createElement("output")).textContent =
-      "PASS myPR rootSetup waitingAlerts taskRemoval folderChat pickPending reviewDraft reviewDrag attachments renameChat codexChat conflictPreview conflictAbort graph stats image blame editRequest codex restoreFile restoreAll panels shortcuts reviewTools since pendingOnly unseen copyReviews pressure process reviewRestore slowRepo finder rename unresolvedCount historyThread expandResolved reviewTime fixedSwitch treeOnly sidebarStatus sidebarChanges branchChanges font worktreeSwitch remove reply resolved copy outsideDetails mergePreview swatches colorAlpha material history nextFile split inline review thread general description table checkbox";
+      "PASS myPR emptyWorkspace rootSetup waitingAlerts taskRemoval folderChat pickPending reviewDraft reviewDrag attachments renameChat codexChat conflictPreview conflictAbort graph stats image blame editRequest codex restoreFile restoreAll panels shortcuts reviewTools since pendingOnly unseen copyReviews pressure process reviewRestore slowRepo finder rename unresolvedCount historyThread expandResolved reviewTime fixedSwitch treeOnly sidebarStatus sidebarChanges branchChanges font worktreeSwitch remove reply resolved copy outsideDetails mergePreview swatches colorAlpha material history nextFile split inline review thread general description table checkbox";
   } catch (e) {
     document.body.appendChild(document.createElement("output")).textContent =
       "FAILED " + e + " " + find("#toast").textContent;

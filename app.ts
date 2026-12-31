@@ -554,6 +554,24 @@ tasks.oncontextmenu = (e) => {
   });
 };
 
+function showEmptyWorkspace() {
+  const template =
+    document.querySelector<HTMLTemplateElement>("#emptyTemplate")!;
+  work.replaceChildren(template.content.cloneNode(true));
+  const create = $("#firstTask");
+  create.insertAdjacentHTML("afterbegin", icon("Plus"));
+  create.onclick = () => $("#createTask").click();
+  const location = $("#taskLocation");
+  location.title = activeRoot + " · 설정 열기";
+  location.insertAdjacentHTML("afterbegin", icon("Folder"));
+  location.insertAdjacentHTML("beforeend", icon("Settings"));
+  $("#taskLocation span").textContent = activeRoot.replace(
+    /^\/Users\/[^/]+\//,
+    "~/",
+  );
+  location.onclick = () => $("#settings").click();
+}
+
 let scanning = false;
 async function scan(force = false, createName = "") {
   if (scanning || document.body.inert) {
@@ -581,7 +599,7 @@ async function scan(force = false, createName = "") {
       switchChat();
       $("#top").innerHTML = nav.innerHTML = $("#status").innerHTML = "";
       if (task) task.repos = [];
-      work.textContent = "왼쪽 위 + 버튼으로 첫 작업 폴더를 만드세요.";
+      showEmptyWorkspace();
       return;
     }
     all = found;
